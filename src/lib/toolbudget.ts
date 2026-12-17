@@ -1,0 +1,101 @@
+import { estimateTokens, messagesTokens } from "./context.ts";
+import { DOC_MAX_ADDS_PER_TURN, DOC_MAX_READS_PER_TURN, DOC_MAX_SEARCHES_PER_TURN } from "./library.ts";
+import { GH_MAX_READS_PER_TURN, GH_MAX_SEARCHES_PER_TURN, GH_MAX_TREES_PER_TURN } from "./github.ts";
+import { SKILL_MAX_LOADS_PER_TURN, SKILL_MAX_SEARCHES_PER_TURN } from "./skills.ts";
+import type { ChatMessage, Timings } from "./types.ts";
+import { MAX_TOOL_HOPS, WEB_MAX_FETCHES_PER_TURN, WEB_MAX_SEARCHES_PER_TURN } from "./web.ts";
+import { WS_MAX_WRITES_PER_TURN } from "./workspace.ts";
+
+/**
+ * What one reply may spend on tools: rounds, calls per tool, and room in the
+ * window. The first two scale with the "tool budget" setting; the room does not,
+ * so a larger budget can never push the prompt past the context.
+ */
+
+const MAX_RECALL_HOPS = 2;
+/** Below this much free room a lookup is not worth running. */
+export const MIN_RESULT_ROOM = 300;
+
+export type ToolLimits = { rounds: number; caps: Record<string, number> };
+
+/** Settings come off disk, so anything but 2 or 4 is the normal budget. */
+export function budgetScale(value: unknown): 1 | 2 | 4 {
+  return value === 2 || value === 4 ? value : 1;
+}
+
+export function toolLimits(setting: unknown): ToolLimits {
+  const k = budgetScale(setting);
+  return {
+    rounds: MAX_TOOL_HOPS * k,
+    caps: {
+      recall: MAX_RECALL_HOPS * k,
+      web_search: WEB_MAX_SEARCHES_PER_TURN * k,
+      web_fetch: WEB_MAX_FETCHES_PER_TURN * k,
+      skill_search: SKILL_MAX_SEARCHES_PER_TURN * k,
+      skill_load: SKILL_MAX_LOADS_PER_TURN * k,
+      doc_search: DOC_MAX_SEARCHES_PER_TURN * k,
+      doc_read: DOC_MAX_READS_PER_TURN * k,
+      github_search: GH_MAX_SEARCHES_PER_TURN * k,
+      github_tree: GH_MAX_TREES_PER_TURN * k,
+      github_read: GH_MAX_READS_PER_TURN * k,
+      /* these change the disk, so they do not scale */
+      doc_add: DOC_MAX_ADDS_PER_TURN,
+      workspace_write: WS_MAX_WRITES_PER_TURN,
+    },
+  };
+}
+
+/** The limits in words, for the tool briefing. */
+export function limitsText(names: string[], limits: ToolLimits): string {
+  const caps = names.filter((n) => limits.caps[n]).map((n) => `${n} ${limits.caps[n]}`);
+  if (!caps.length) return "";
+  return (
+    `Limits for one reply: at most ${limits.rounds} rounds of tool calls, and per tool: ${caps.join(", ")}. ` +
+    "Several calls made together count as one round, so make independent calls together, and do the most important ones first. " +
+    "If something stays unread when the limits run out, say so; the user's next message starts with fresh limits."
+  );
+}
+
+/**
+ * Prompt tokens the chat template adds for the construct in force (the last tag
+ * wins). Rounded up from what V2.0 measured: 2.3–2.8k for one persona, 5.9k for
+ * two, 7.5k for three.
+ */
+export function constructTokens(messages: ChatMessage[]): number {
+  let tag = "";
+  for (const m of messages) {
+    if (m.role === "user") tag = /\{REASON:([^}]+)\}/.exec(m.content)?.[1] ?? tag;
+  }
+  if (!tag || /^(i?off|x?high|medium|low)$/.test(tag)) return 0;
+  const agi = /^i?agi-(.+)$/.exec(tag);
+  return agi ? 1000 + 2500 * agi[1].split("-").length : 2800;
+}
+
+/**
+ * Tokens in the window once a round has ended: what the server counted, or an
+ * estimate of the whole prompt when it reported nothing. `prompt_n` leaves out
+ * the part served from the prompt cache, so the two are added.
+ */
+export function windowUsed(
+  timings: Timings,
+  sent: { messages: ChatMessage[]; system: string[]; tools?: unknown[]; trail: unknown[]; reply: string },
+): number {
+  const reply = timings.predicted_n ?? estimateTokens(sent.reply);
+  if (timings.prompt_n !== undefined) return timings.prompt_n + (timings.cache_n ?? 0) + reply;
+  return (
+    messagesTokens(sent.messages) +
+    constructTokens(sent.messages) +
+    sent.system.reduce((n, s) => n + estimateTokens(s), 0) +
+    (sent.tools?.length ? estimateTokens(JSON.stringify(sent.tools)) : 0) +
+    (sent.trail.length ? estimateTokens(JSON.stringify(sent.trail)) : 0) +
+    reply
+  );
+}
+
+/** A result cut to the room left, and marked as cut so it is not read as complete. */
+export function fitResult(text: string, room: number): { text: string; cut: boolean } {
+  if (estimateTokens(text) <= room) return { text, cut: false };
+  const note = "\n\n[Cut here: the context window is nearly full. The rest was not read.]";
+  const chars = Math.max(0, Math.floor(room * 3.6) - note.length);
+  return { text: text.slice(0, chars) + note, cut: true };
+}

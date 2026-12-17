@@ -36,9 +36,6 @@ import { githubCall, githubStatusCheck, workspaceWriteCall } from "./lib/api";
 import type { OcrInfo, WireMessage } from "./lib/api";
 import {
   GH_MAX_CHARS,
-  GH_MAX_READS_PER_TURN,
-  GH_MAX_SEARCHES_PER_TURN,
-  GH_MAX_TREES_PER_TURN,
   GITHUB_TOOLS,
   fileText as githubFileText,
   githubSource,
@@ -59,6 +56,7 @@ import {
   writeText as workspaceWriteText,
 } from "./lib/workspace";
 import {
+  estimateTokens,
   activeCompaction,
   cutIdOf,
   messagesAfter,
@@ -74,13 +72,11 @@ import {
   unfoldedMessages,
   type ContextUsage,
 } from "./lib/context";
-import { modeById, reasonTag } from "./lib/modes";
+import { budgetScale, fitResult, MIN_RESULT_ROOM, toolLimits, windowUsed } from "./lib/toolbudget";
+import { modeById, reasonTag, tagsFromProps, turboVersion, xhighSupported } from "./lib/modes";
 import { toolBriefing, toolNames } from "./lib/toolbrief";
 import { normaliseArgs, parseTextToolCalls, trailingToolCalls } from "./lib/textcalls";
 import {
-  DOC_MAX_ADDS_PER_TURN,
-  DOC_MAX_READS_PER_TURN,
-  DOC_MAX_SEARCHES_PER_TURN,
   addTapeLine,
   addText,
   libraryActiveText,
@@ -93,8 +89,6 @@ import {
   type LibraryJob,
 } from "./lib/library";
 import {
-  SKILL_MAX_LOADS_PER_TURN,
-  SKILL_MAX_SEARCHES_PER_TURN,
   skillSearchTapeLine,
   skillSearchText,
   skillTapeLine,
@@ -103,10 +97,7 @@ import {
   type SkillIndex,
 } from "./lib/skills";
 import {
-  MAX_TOOL_HOPS,
   WEB_MAX_CHARS,
-  WEB_MAX_FETCHES_PER_TURN,
-  WEB_MAX_SEARCHES_PER_TURN,
   WEB_TOOLS,
   argsOf,
   clampCount,
@@ -174,6 +165,7 @@ import type {
   FileNode,
   FinishInfo,
   ImageRef,
+  Timings,
   ModeFamily,
   PromptProgress,
   Sampling,
@@ -199,7 +191,7 @@ function blankSession(modeId: string, family: ModeFamily): Session {
 }
 
 /** `fresh` and `thought` are what this round itself wrote and thought, tool markup removed. */
-type Round = { body: string; reasoning: string; finish: FinishInfo; fresh: string; thought: string };
+type Round = { body: string; reasoning: string; finish: FinishInfo; fresh: string; thought: string; timings: Timings };
 
 /** Longest drop that may be written into ./workspace (mirrors server/api.mjs). */
 const DROP_MAX_BYTES = 8 * 1024 * 1024;
@@ -278,7 +270,6 @@ const RECALL_TOOL = {
 };
 
 /** How many times one turn may go and fetch before it has to answer. */
-const MAX_RECALL_HOPS = 2;
 
 /** Where the next text goes when a reply is resumed. */
 export type ContinuePlan = {
@@ -746,7 +737,7 @@ export function App() {
       );
     }
     const family: ModeFamily =
-      session.family === "xhigh" && !modeById(modeId).xhigh && modeId !== "help"
+      session.family === "xhigh" && !xhighSupported(modeById(modeId), tagsFromProps(status?.props))
         ? "reasoning"
         : session.family;
     patchSession(session.id, (s) => ({ ...s, modeId, family, updatedAt: Date.now() }));
@@ -1736,7 +1727,7 @@ export function App() {
     let freshBody = "";
     let freshReasoning = "";
     /** what llama-server reported for this round: tokens read and generated */
-    const roundTimings: { prompt_n?: number; predicted_n?: number } = {};
+    const roundTimings: Timings = {};
     let finish: FinishInfo = { ...EMPTY_FINISH };
 
     /* After tool results the model starts a new reply rather than continuing
@@ -1901,7 +1892,7 @@ export function App() {
       via: callsVia,
       text: fresh.trim().length,
       thinking: freshReasoning.trim().length,
-      prompt: roundTimings.prompt_n,
+      prompt: roundTimings.prompt_n === undefined ? undefined : roundTimings.prompt_n + (roundTimings.cache_n ?? 0),
       generated: roundTimings.predicted_n,
       note: args.note,
     };
@@ -1913,7 +1904,7 @@ export function App() {
       truncated: finish.truncated,
       trace: [...(m.trace ?? []), traced],
     }));
-    return { body: s.body, reasoning: s.reasoning, finish, fresh, thought: freshReasoning.trim() };
+    return { body: s.body, reasoning: s.reasoning, finish, fresh, thought: freshReasoning.trim(), timings: roundTimings };
   };
 
   /**
@@ -1969,20 +1960,10 @@ export function App() {
        appended to, never thrown away. */
     let hops = 0;
     /* per-turn caps, per tool: a confused model cannot loop the machine */
-    const caps: Record<string, number> = {
-      recall: MAX_RECALL_HOPS,
-      web_search: WEB_MAX_SEARCHES_PER_TURN,
-      web_fetch: WEB_MAX_FETCHES_PER_TURN,
-      skill_search: SKILL_MAX_SEARCHES_PER_TURN,
-      skill_load: SKILL_MAX_LOADS_PER_TURN,
-      doc_add: DOC_MAX_ADDS_PER_TURN,
-      doc_search: DOC_MAX_SEARCHES_PER_TURN,
-      doc_read: DOC_MAX_READS_PER_TURN,
-      github_search: GH_MAX_SEARCHES_PER_TURN,
-      github_tree: GH_MAX_TREES_PER_TURN,
-      github_read: GH_MAX_READS_PER_TURN,
-      workspace_write: WS_MAX_WRITES_PER_TURN,
-    };
+    const { rounds: maxHops, caps } = toolLimits(settings.toolBudget);
+    /* and the window itself: past this, results would eat into the reply */
+    const windowLimit = resolveBudget(settings, sampling, status?.props ?? null).budget;
+    let windowFull = false;
     const used: Record<string, number> = {};
     const sources: { title: string; url: string }[] = [];
     /* The turn's tool exchange, in the shape the model was trained on: its
@@ -2066,7 +2047,7 @@ export function App() {
       }));
 
     let nudged = false;
-    while (!args.ctrl.signal.aborted && hops < MAX_TOOL_HOPS) {
+    while (!args.ctrl.signal.aborted && hops < maxHops) {
       const called = asWireCalls(round.finish.calls ?? []);
       if (!called.length) {
         /* Results came back and the model said nothing — it thought, then
@@ -2104,6 +2085,21 @@ export function App() {
       const runnable = called.filter((c) => (used[c.name] ?? 0) < (caps[c.name] ?? 4));
       if (!runnable.length) break; // every call is over its cap: the final round answers
 
+      let room =
+        windowLimit -
+        windowUsed(round.timings, {
+          messages: args.wireBefore,
+          system: [settings.systemPrompt, ...args.systemExtra, ...(args.extraSystem ?? [])],
+          tools: args.tools,
+          trail,
+          reply: round.fresh + round.thought,
+        });
+      const writes = (name: string) => name === "workspace_write";
+      if (room < MIN_RESULT_ROOM && !runnable.some((c) => writes(c.name))) {
+        windowFull = true;
+        break;
+      }
+
       const responses: WireMessage[] = [];
       const hop = { recalled: 0, searched: 0, opened: 0, skills: [] as string[], docs: [] as string[] };
       for (const c of called) {
@@ -2116,9 +2112,22 @@ export function App() {
           });
           continue;
         }
+        /* a write costs almost nothing to report, and its text is already paid for */
+        if (room < MIN_RESULT_ROOM && !writes(c.name)) {
+          windowFull = true;
+          responses.push({
+            role: "tool",
+            tool_call_id: c.id,
+            content: "### Not run\nThe context window is nearly full. Answer with what you have.",
+          });
+          continue;
+        }
         used[c.name] = (used[c.name] ?? 0) + 1;
         const r = await runOne(c);
-        responses.push({ role: "tool", tool_call_id: c.id, content: r.text });
+        const fitted = writes(c.name) ? { text: r.text, cut: false } : fitResult(r.text, room);
+        if (fitted.cut) windowFull = true;
+        room -= estimateTokens(fitted.text);
+        responses.push({ role: "tool", tool_call_id: c.id, content: fitted.text });
         hop.recalled += r.stats.recalled;
         hop.searched += r.stats.searched;
         hop.opened += r.stats.opened;
@@ -2170,6 +2179,14 @@ export function App() {
        answer built from everything it read. */
     if (!args.ctrl.signal.aborted && round.finish.calls?.length) {
       const pending = asWireCalls(round.finish.calls);
+      const why = windowFull
+        ? "The context window is nearly full."
+        : "The tool budget for this turn is used up.";
+      setWebNotice(
+        windowFull
+          ? "Tools stopped: the context window is nearly full. The reply uses what was read so far; send another message to go on."
+          : `Tools stopped: this reply used its tool budget (${hops} of ${maxHops} rounds). Send another message to go on, or raise the tool budget in Setup.`,
+      );
       trail.push(
         {
           role: "assistant",
@@ -2180,7 +2197,7 @@ export function App() {
         ...pending.map((c) => ({
           role: "tool",
           tool_call_id: c.id,
-          content: "### Not run\nThe tool budget for this turn is used up.",
+          content: `### Not run\n${why}`,
         })),
       );
       round = await runRound({
@@ -2195,12 +2212,13 @@ export function App() {
         directive: undefined,
         extraSystem: [
           ...(args.extraSystem ?? []),
-          "The search, reading, skill and library budget for this turn is used up and no tools are available now. " +
+          `${why} No tools are available now. ` +
             "Answer the user's request in full from the tool results above; say plainly if something " +
             "could not be confirmed.",
         ],
         tools: undefined,
         trail: [...trail],
+        note: windowFull ? "tools stopped: the context window is nearly full" : "tools stopped: the tool budget was used up",
       });
     }
     if (sources.length) {
@@ -2423,7 +2441,7 @@ export function App() {
       return;
     }
 
-    const tag = reasonTag(target.family, target.modeId);
+    const tag = reasonTag(target.family, target.modeId, tagsFromProps(status?.props));
     let content = raw;
     if (!regen) {
       if (sampling.inject_mode_tag && !/\{REASON:/i.test(content)) {
@@ -2466,7 +2484,7 @@ export function App() {
     if (settings.library) offered.push(...libraryTools(libDocs ?? [], { ocr: Boolean(settings.ocrUrl.trim()) }));
     const tools: unknown[] | undefined = offered.length ? offered : undefined;
     /* and say so in words, first thing after the system prompt */
-    const briefing = toolBriefing(tools);
+    const briefing = toolBriefing(tools, toolLimits(settings.toolBudget));
     if (briefing) systemExtra = [briefing, ...systemExtra];
     setLastTools(toolNames(tools));
 
@@ -2618,14 +2636,9 @@ export function App() {
 
   const askHelp = () => {
     if (!session) return;
-    const tag =
-      session.family === "instruct"
-        ? "{REASON:ihelp}"
-        : session.family === "xhigh"
-          ? "{REASON:xhelp}"
-          : "{REASON:help}";
+    const tag = reasonTag(session.family, "help", tagsFromProps(status?.props));
     void send(
-      `${tag} I am using the Q38 coder workbench with construct ${session.modeId}. Show the detailed help menu, then recommend the best mode sequence for software engineering work.`,
+      `${tag || "{REASON:help}"} I am using the Q38 coder workbench with construct ${session.modeId}. Show the detailed help menu, then recommend the best mode sequence for software engineering work.`,
     );
   };
 
@@ -2648,7 +2661,9 @@ export function App() {
   if (!session) return null;
   const modelName =
     status?.models[0]?.id?.split(/[/\\]/).pop() ||
-    "Qwen3.8-27B Jumbo Fusion IQ 747-900 Turbo-Brilliance NEO MTP";
+    "no model connected";
+  const tags = tagsFromProps(status?.props);
+  const version = turboVersion(tags);
 
   return (
     <div className="shell">
@@ -2660,7 +2675,7 @@ export function App() {
           <span className="wordmark">Q38</span>
           <div className="brand-meta">
             <div className="brand-title">Turbo Brilliance</div>
-            <div className="brand-sub">coder workbench · Jumbo Fusion NEO MTP</div>
+            <div className="brand-sub">coder workbench{version ? ` · ${version}` : ""}</div>
           </div>
         </div>
         <div className="model-chip" title={modelName}>
@@ -2849,6 +2864,7 @@ export function App() {
         <Chat
           session={session}
           family={session.family}
+          tags={tags}
           streamingId={streamingId}
           attachments={attachments}
           onDetach={(p) => setAttachments((a) => a.filter((x) => x.path !== p))}
@@ -3068,6 +3084,27 @@ function SettingsModal({
             onChange={(e) => onChange({ ...settings, systemPrompt: e.target.value })}
           />
         </label>
+        <div className="group-label">Tools</div>
+        <label className="field">
+          <span>tool budget per reply</span>
+          <select
+            value={budgetScale(settings.toolBudget)}
+            onChange={(e) => onChange({ ...settings, toolBudget: budgetScale(Number(e.target.value)) })}
+          >
+            {([1, 2, 4] as const).map((k) => {
+              const l = toolLimits(k);
+              return (
+                <option key={k} value={k}>
+                  {k === 1 ? "normal" : `${k}×`} — {l.rounds} rounds, {l.caps.doc_search} library searches, {l.caps.doc_read} reads
+                </option>
+              );
+            })}
+          </select>
+        </label>
+        <p className="hint">
+          Scales rounds, searches and reads for every tool. Downloads into the library and file writes
+          keep their limits. Tools stop early if the context window is nearly full.
+        </p>
         <div className="group-label">Web search</div>
         <p className="hint">
           The model can search and read pages while it answers, through this machine. DuckDuckGo

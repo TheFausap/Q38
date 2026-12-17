@@ -147,7 +147,9 @@ const stub = http.createServer((req, res) => {
           },
         ],
       });
-      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+      /* FULLPLEASE: most of the 3000-token window is already spent, mostly from cache */
+      const timings = /FULLPLEASE/.test(newestText) ? { prompt_n: 100, cache_n: 2500, predicted_n: 20 } : { prompt_n: 900, predicted_n: 20 };
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], timings });
       res.write("data: [DONE]\n\n");
       res.end();
     };
@@ -209,7 +211,7 @@ const stub = http.createServer((req, res) => {
       for (const piece of text.match(/[\s\S]{1,30}/g) || []) {
         chunk({ choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] });
       }
-      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], timings: { prompt_n: 900, predicted_n: 60 } });
       res.write("data: [DONE]\n\n");
       res.end();
       return;
@@ -798,6 +800,18 @@ try {
   }, 5000);
   const lastReply = stored().messages[stored().messages.length - 1];
   check(/Noted\. The retry helper/.test(lastReply.content), "the turn ends with an answer, not a preamble");
+
+  check(/tools stopped: the tool budget was used up/.test(JSON.stringify(lastReply.trace)), "the trace says why the tools stopped");
+  check(/raise the tool budget in Setup/.test(allText()), "and the banner says what to do about it");
+  check(/Limits for one reply: at most 6 rounds/.test(JSON.stringify(greedyCalls[0].messages)), "the model was told its limits up front");
+
+  /* --- 11d. a nearly full window stops the tools before the budget does - */
+  const beforeFull = calls.length;
+  await ask("look this up FULLPLEASE GREEDYSKILL");
+  const fullCalls = calls.slice(beforeFull);
+  check(fullCalls.length === 2, `no tool runs without room for its result (${fullCalls.length} rounds)`);
+  check(!fullCalls[1].tools?.length && /context window is nearly full/.test(JSON.stringify(fullCalls[1].messages)), "the model is told why, and answers");
+  check(/Tools stopped: the context window is nearly full/.test(allText()), "and so is the user");
 
   /* --- 12. unarchive brings everything back --------------------------- */
   const unarchive = byText(/unarchive/);

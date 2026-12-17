@@ -1,6 +1,7 @@
 import {
   DEFAULT_SAMPLING,
   DEFAULT_SETTINGS,
+  currentSystemPrompt,
   type Sampling,
   type Session,
   type Settings,
@@ -392,7 +393,8 @@ export function saveSessions(sessions: Session[]) {
 
 export function loadSettings(): Settings {
   const stored = cache ? cache.settings : null;
-  return { ...DEFAULT_SETTINGS, ...(stored ?? lsRead<Partial<Settings>>(SET_KEY, {})) };
+  const s = { ...DEFAULT_SETTINGS, ...(stored ?? lsRead<Partial<Settings>>(SET_KEY, {})) };
+  return { ...s, systemPrompt: currentSystemPrompt(s.systemPrompt) };
 }
 
 export function saveSettings(settings: Settings) {

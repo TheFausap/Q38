@@ -9,6 +9,8 @@
  * tools exist. The briefing is written from the tools actually offered on the
  * turn, so it never promises one that is not there.
  */
+import { limitsText, type ToolLimits } from "./toolbudget.ts";
+
 type ToolDef = { function?: { name?: string } };
 
 const PURPOSE: Record<string, string> = {
@@ -33,7 +35,7 @@ export function toolNames(tools: unknown[] | undefined): string[] {
 }
 
 /** The briefing for these tools, or "" when there are none. */
-export function toolBriefing(tools: unknown[] | undefined): string {
+export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits): string {
   const names = toolNames(tools);
   if (!names.length) return "";
   const has = (n: string) => names.includes(n);
@@ -74,5 +76,7 @@ export function toolBriefing(tools: unknown[] | undefined): string {
         "To change a file you wrote earlier, write it again with mode overwrite.",
     );
   }
+  const budget = limits ? limitsText(names, limits) : "";
+  if (budget) lines.push("", budget);
   return lines.join("\n");
 }

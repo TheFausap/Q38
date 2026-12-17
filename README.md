@@ -1,8 +1,8 @@
 # Q38
 
-Coder workbench for [DavidAU’s Qwen3.8-27B Jumbo Fusion IQ 747-900 Turbo-Brilliance](https://huggingface.co/DavidAU/Qwen3.8-27B-Jumbo-Fusion-IQ-747-900-Turbo-Brilliance-50X-Reasoning-Instruct-NEO-MAX-MTP-GGUF) **NEO MTP** GGUF, served by `llama-server`.
+Coder workbench for DavidAU’s [Turbo-Brilliance models](https://huggingface.co/collections/DavidAU/turbo-brilliance-ai-constructs-50x-reasoning-instruct), V1 and V2.0, served by `llama-server` or Strata. The version is read from the loaded model’s chat template.
 
-The UI is built around Turbo Brilliance — 27 reasoning constructs, matching instruct variants, and the 9 combined `xhigh` modes — not a generic chat box with a model name taped on.
+The UI is built around Turbo Brilliance — the reasoning constructs, matching instruct variants, the combined `xhigh` modes, and the V2.0 AGI constructs — not a generic chat box with a model name taped on.
 
 ## What you get
 
@@ -25,6 +25,20 @@ The UI is built around Turbo Brilliance — 27 reasoning constructs, matching in
 - **Images**: paste, drop or pick pictures into the composer; they go to the model as image parts when llama-server runs with `--mmproj`
 - Same-origin proxy so the browser never talks to `localhost` and CORS is not your problem
 - Offline demo stream if llama-server is down, so the workbench still exercises
+
+## Turbo Brilliance V1 and V2.0
+
+The workbench reads the `reason_mods` list in the chat template that `/props` returns and offers only the constructs the loaded model has. The header and the **Server** tab show the detected version.
+
+| | V1 | V2.0 (Qwen3.8 builds) |
+| --- | --- | --- |
+| Constructs and `i…` instruct variants | yes | yes |
+| `xhigh` variants | `xomni` `xdeeptree` `xhyper` `xsocrates` `xlogic` `xeinstein` `xspoon` `xhelp` | those, plus `xcoder` `x007` `xbrainstorm` `xbusiness` `xstory` `xteacher` `xcomedy` |
+| AGI constructs (`{REASON:agi-teacher-coder}`, instruct `{REASON:iagi-teacher-coder}`) | no | 24 |
+
+- An AGI construct merges two or three personas and adds roughly 6–8k prompt tokens. The context meter does not count construct text. Use a new chat for each one, and a high quant.
+- If a chat uses an `xhigh` variant the loaded model lacks, the plain construct is sent. If the model lacks the construct itself, no tag is sent and the **construct** tab says so.
+- When the template cannot be read (server offline, or a missing API key in Setup), only the V1 list is offered.
 
 ## MTP + llama-server
 
@@ -79,7 +93,7 @@ The workbench's tools — the archive `recall`, `web_search` / `web_fetch`, `ski
 - **`--tools` / `--agent` are a different thing and you do not want them here.** Those enable *llama-server's own* built-in tools (`read_file`, `write_file`, `grep_search`, `exec_shell_command`, …) for its web UI. They are not needed for the workbench's tools, they expose file and shell access over the API, and llama.cpp's own README says not to enable them in an untrusted environment.
 - The workbench does not ask for `parallel_tool_calls`; if a round still carries several calls, they are run one after another.
 
-**How a tool turn goes over the wire.** Everything the workbench adds — system prompt, a one-line note on how replies are rendered, tool briefing, memory register, skills — is merged into **one** leading system message, because Qwen-family templates refuse a second one (`System message must be at the beginning`). After a round that called tools, the next request carries the assistant message with its `tool_calls` *and its `reasoning_content`* (the template renders it back inside `<think>`, so the model sees what it was planning), then one `role: "tool"` message per call. If the model writes the call as plain text instead of a structured call — this fine-tune often writes Qwen's XML form in its reply, or at the very end of its thinking — the workbench parses it, maps guessed parameter names (`doc_id` → `doc`, `q` → `query`, …) onto the declared ones, runs it, and hides the markup from the reply. A round after the results that says nothing gets one nudge; a turn that keeps calling tools is stopped at 6 round trips and given a final round without tools, so it always answers. Each tool has its own per-turn cap (below); a call over its cap is answered "not run" rather than ignored. When a turn took more than one round, the reply carries a collapsible **turn trace**: each round's finish reason, the calls it made (and whether they were written as text), text and thinking sizes, tokens, and any nudge.
+**How a tool turn goes over the wire.** Everything the workbench adds — system prompt, a one-line note on how replies are rendered, tool briefing, memory register, skills — is merged into **one** leading system message, because Qwen-family templates refuse a second one (`System message must be at the beginning`). After a round that called tools, the next request carries the assistant message with its `tool_calls` *and its `reasoning_content`* (the template renders it back inside `<think>`, so the model sees what it was planning), then one `role: "tool"` message per call. If the model writes the call as plain text instead of a structured call — this fine-tune often writes Qwen's XML form in its reply, or at the very end of its thinking — the workbench parses it, maps guessed parameter names (`doc_id` → `doc`, `q` → `query`, …) onto the declared ones, runs it, and hides the markup from the reply. A round after the results that says nothing gets one nudge; a turn that keeps calling tools is stopped at 6 round trips and given a final round without tools, so it always answers. **Setup → tool budget per reply** raises the rounds, searches and reads to 2× or 4×; library downloads and file writes keep their limits. Tools also stop, and a long result is cut and marked, when the context window is nearly full, counted from what the server reports. The model is told its limits in the tool briefing. Each tool has its own per-turn cap (below); a call over its cap is answered "not run" rather than ignored. When a turn took more than one round, the reply carries a collapsible **turn trace**: each round's finish reason, the calls it made (and whether they were written as text), text and thinking sizes, tokens, and any nudge.
 
 ## Run the workbench
 
@@ -211,7 +225,7 @@ The model can look things up while it answers. Two tools, offered on every turn 
 
 A turn that asks for a search gets its results back in the prompt and keeps generating;
 if a snippet is not enough the model can open the page and read it. Both are capped —
-4 searches and 4 page reads per turn, inside the turn's 6 round trips — and both are visible.
+4 searches and 4 page reads per turn, inside the turn's 6 round trips (both scale with the tool budget in Setup) — and both are visible.
 A PDF link is refused with a pointer to `doc_add`, which puts it in the library instead.
 
 **While it is out**, a strip above the composer says what is happening — *searching the
@@ -570,6 +584,7 @@ and code-fence repair, so a half-written ```ts block stays one code block.
 | `keep verbatim` | 8 | messages below the fold that stay untouched |
 | `brief size` | 1600 | token cap handed to the summariser |
 | `recall tool` | on | let the model read a chunk back mid-reply |
+| `tool budget per reply` | normal | 2× or 4× the tool rounds, searches and reads |
 | `auto-continue` | on | resume truncated replies without asking |
 | `continue rounds` | 2 | automatic resumptions per reply |
 | `continue mode` | auto | `prefill` (trailing assistant message) → `directive` fallback |
