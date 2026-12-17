@@ -3,7 +3,8 @@ import path from "node:path";
 import { writeDurable } from "./durable.mjs";
 
 /**
- * The model's one way to put a file on disk: workspace_write.
+ * The model's one way to put a file on disk: workspace_write — and to read
+ * its own files back: workspace_read, behind the same fence.
  *
  * Everything it writes lands under its own namespace, ./workspace/model/…,
  * the same way github_read's saves land under ./workspace/github/…. Inside
@@ -144,4 +145,74 @@ export function workspaceWrite({ path: rawPath, content, mode: rawMode } = {}, r
     lines: text.split("\n").length - (text.endsWith("\n") || text === "" ? 1 : 0),
     content: bytes <= WS_PIN_MAX_BYTES ? text : undefined,
   };
+}
+
+/** Most characters one read hands back; a longer file is read on by line. */
+export const WS_READ_MAX_CHARS = 40_000;
+const WS_LIST_MAX = 200;
+
+/** Every file in the model's folder, links left out. */
+function listModelFiles(base) {
+  const files = [];
+  const walk = (dir, depth) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (files.length >= WS_LIST_MAX) return;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory() && depth < MAX_DEPTH) walk(full, depth + 1);
+      else if (e.isFile()) {
+        files.push({ path: path.relative(base, full).split(path.sep).join("/"), bytes: fs.statSync(full).size });
+      }
+    }
+  };
+  walk(base, 1);
+  return files;
+}
+
+/**
+ * Read one of the model's own files back, or list them when no path is given.
+ * The same fence as a write: ./workspace/model only, no links, text only.
+ * Never throws; always an outcome.
+ */
+export function workspaceRead({ path: rawPath, start: rawStart } = {}, root) {
+  const base = path.resolve(root, MODEL_DIR);
+  try {
+    if (!fs.existsSync(base)) {
+      return rawPath ? { ok: false, error: "the model's folder is empty — nothing has been written yet" } : { ok: true, files: [] };
+    }
+    if (fs.lstatSync(base).isSymbolicLink()) {
+      return { ok: false, error: "./workspace/model is a link; the model only reads a real folder" };
+    }
+    if (!String(rawPath ?? "").trim()) return { ok: true, files: listModelFiles(base) };
+
+    const segs = modelPath(rawPath);
+    noLinksOnTheWay(base, segs);
+    const rel = [MODEL_DIR, ...segs].join("/");
+    const full = path.resolve(base, ...segs);
+    if (!full.startsWith(base + path.sep)) return { ok: false, error: "that path would leave the model's folder" };
+    if (!fs.existsSync(full)) return { ok: false, path: rel, error: `${rel} does not exist`, files: listModelFiles(base) };
+    const st = fs.statSync(full);
+    if (!st.isFile()) return { ok: false, path: rel, error: `${rel} is not a file — name a file inside it`, files: listModelFiles(base) };
+    if (st.size > WS_WRITE_MAX_BYTES) return { ok: false, path: rel, error: `${rel} is over the ${WS_WRITE_MAX_BYTES / 1024 / 1024} MB limit` };
+    const raw = fs.readFileSync(full);
+    if (raw.includes(0)) return { ok: false, path: rel, error: `${rel} is a binary file; only text files are read` };
+
+    const lines = raw.toString("utf8").split("\n");
+    if (lines[lines.length - 1] === "") lines.pop();
+    const total = lines.length;
+    const start = Math.max(1, Math.floor(Number(rawStart)) || 1);
+    if (total && start > total) return { ok: false, path: rel, error: `${rel} has only ${total} lines` };
+    const out = [];
+    let chars = 0;
+    for (let i = start - 1; i < total; i++) {
+      if (out.length && chars + lines[i].length + 1 > WS_READ_MAX_CHARS) break;
+      out.push(lines[i]);
+      chars += lines[i].length + 1;
+    }
+    /* one line longer than the cap: cut it, and say so */
+    const cutLine = out.length === 1 && out[0].length > WS_READ_MAX_CHARS;
+    if (cutLine) out[0] = out[0].slice(0, WS_READ_MAX_CHARS);
+    return { ok: true, path: rel, content: out.join("\n"), start, end: start - 1 + out.length, total, bytes: st.size, cutLine };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }

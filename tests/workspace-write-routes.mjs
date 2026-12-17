@@ -94,6 +94,39 @@ try {
   r = await write({ path: "notes", content: "x", mode: "overwrite" });
   check(!r.ok && /folder/.test(r.error), "a folder is not overwritten with a file");
 
+  /* ------------------------------------------------- reading them back */
+  const readBack = async (q = {}) => (await fetch(`${base}/api/workspace/read?${new URLSearchParams(q)}`)).json();
+  r = await readBack({ path: "notes/plan.md" });
+  check(r.ok && r.path === "model/notes/plan.md" && r.content === "# Plan v2\ntwo" && r.total === 2, "the model reads its own file back as it is on disk");
+  r = await readBack();
+  check(r.ok && r.files.some((f) => f.path === "notes/plan.md") && !r.files.some((f) => f.path === "notes.md"), "no path lists its files, and only its own");
+  r = await readBack({ path: "nope.md" });
+  check(!r.ok && /does not exist/.test(r.error) && r.files.length > 0, "a missing file says so and names the ones there are");
+  const long = Array.from({ length: 3000 }, (_, i) => `line ${i + 1} ${"x".repeat(20)}`);
+  await write({ path: "long.txt", content: long.join("\n") + "\n" });
+  const got = [];
+  for (let start = 1, n = 0; start <= 3000 && n < 10; n++) {
+    r = await readBack({ path: "long.txt", start });
+    got.push(r.content);
+    start = r.end + 1;
+  }
+  check(got.length > 1 && got.join("\n") === long.join("\n"), `a long file comes in slices that join up exactly (${got.length})`);
+  r = await readBack({ path: "long.txt", start: 9999 });
+  check(!r.ok && /only 3000 lines/.test(r.error), "a start past the end is refused");
+  for (const bad of ["../notes.md", "../github/o/r/a.ts", "/etc/passwd", "a/../../notes.md"]) {
+    r = await readBack({ path: bad });
+    check(!r.ok && !r.content, `nothing outside model/ is read (${bad})`);
+  }
+  fs.writeFileSync(path.join(OUTSIDE, "secret.txt"), "SECRET");
+  fs.symlinkSync(path.join(OUTSIDE, "secret.txt"), path.join(WS, "model", "peek.txt"));
+  r = await readBack({ path: "peek.txt" });
+  check(!r.ok && /link/.test(r.error), "a link is not followed");
+  r = await readBack();
+  check(!r.files.some((f) => f.path === "peek.txt"), "nor listed");
+  fs.writeFileSync(path.join(WS, "model", "b.bin"), Buffer.from([1, 0, 2]));
+  r = await readBack({ path: "b.bin" });
+  check(!r.ok && /binary/.test(r.error), "a binary file is refused");
+
   const leftovers = [];
   const walk = (d) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {

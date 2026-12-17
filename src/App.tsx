@@ -32,7 +32,7 @@ import {
   webFetchPage,
   webSearch,
 } from "./lib/api";
-import { githubCall, githubStatusCheck, workspaceWriteCall } from "./lib/api";
+import { githubCall, githubStatusCheck, workspaceReadCall, workspaceWriteCall } from "./lib/api";
 import type { OcrInfo, WireMessage } from "./lib/api";
 import {
   GH_MAX_CHARS,
@@ -52,6 +52,7 @@ import {
 import {
   WORKSPACE_TOOLS,
   WS_MAX_WRITES_PER_TURN,
+  readText as workspaceReadText,
   writeNotice as workspaceWriteNotice,
   writeText as workspaceWriteText,
 } from "./lib/workspace";
@@ -72,7 +73,19 @@ import {
   unfoldedMessages,
   type ContextUsage,
 } from "./lib/context";
-import { budgetScale, fitResult, MIN_RESULT_ROOM, stopText, toolLimits, toolWindow, windowUsed, type ToolStop } from "./lib/toolbudget";
+import {
+  budgetScale,
+  fitResult,
+  MIN_RESULT_ROOM,
+  MISSED_CALL_NUDGE,
+  missedCall,
+  stopText,
+  thinkingWasCut,
+  toolLimits,
+  toolWindow,
+  windowUsed,
+  type ToolStop,
+} from "./lib/toolbudget";
 import { modeById, reasonTag, tagsFromProps, turboVersion, xhighSupported } from "./lib/modes";
 import { toolBriefing, toolNames } from "./lib/toolbrief";
 import { normaliseArgs, parseTextToolCalls, trailingToolCalls } from "./lib/textcalls";
@@ -1484,6 +1497,16 @@ export function App() {
     [refreshTree],
   );
 
+  /** The model's workspace_read: one of its own files back, or the list of them. */
+  const workspaceReadForTool = useCallback(async (call: { name: string; arguments: string }) => {
+    const a = argsOf(call.arguments);
+    const path = String(a.path ?? "").trim();
+    setWebActive({ kind: "open", label: path ? `read ${path}` : "list files" });
+    const out = await workspaceReadCall(path, Math.floor(Number(a.start)) || undefined);
+    setWebActive(null);
+    return workspaceReadText({ path }, out);
+  }, []);
+
   /** The sidebar's "from GitHub" box: save one file into ./workspace and pin it. */
   const saveFromGithub = useCallback(
     async (target: string) => {
@@ -1892,6 +1915,7 @@ export function App() {
       thinking: freshReasoning.trim().length,
       prompt: roundTimings.prompt_n === undefined ? undefined : roundTimings.prompt_n + (roundTimings.cache_n ?? 0),
       generated: roundTimings.predicted_n,
+      ...(thinkingWasCut(freshReasoning) ? { cut: true } : {}),
       note: args.note,
     };
     patchMessage(args.sessionId, args.messageId, (m) => ({
@@ -2029,6 +2053,10 @@ export function App() {
           stats.searched = call.name === "github_search" ? 1 : 0;
           break;
         }
+        case "workspace_read": {
+          text = await workspaceReadForTool(call);
+          break;
+        }
         case "workspace_write": {
           text = await workspaceWriteForTool(call);
           break;
@@ -2046,10 +2074,56 @@ export function App() {
         id: c.id || `call_${args.messageId.slice(0, 8)}_${++callSeq}`,
       }));
 
+    /** Prompt tokens still free once this round and its reply are in the window. */
+    const roomLeft = () =>
+      windowLimit -
+      windowUsed(round.timings, {
+        messages: args.wireBefore,
+        system: [settings.systemPrompt, ...args.systemExtra, ...(args.extraSystem ?? [])],
+        tools: args.tools,
+        trail,
+        reply: round.fresh + round.thought,
+      });
+
     let nudged = false;
     while (!args.ctrl.signal.aborted && hops < maxHops) {
       const called = asWireCalls(round.finish.calls ?? []);
       if (!called.length) {
+        /* The server cut its thinking and it answered without the call it was
+           working towards — often claiming the file is written. Give it its
+           own draft back and ask once for the call, or for a correction. */
+        const midText = round.finish.truncated && round.fresh.trim(); // auto-continue's job
+        if (
+          !nudged &&
+          !midText &&
+          missedCall(round.thought, round.fresh, toolNames(args.tools)) &&
+          roomLeft() >= MIN_RESULT_ROOM
+        ) {
+          nudged = true;
+          setWebNotice(
+            "The server cut the model's thinking short (a share of max_tokens is kept for the answer), and it made no tool call. Q38 asked it once to finish or correct itself.",
+          );
+          trail.push(
+            { role: "assistant", content: round.fresh.trim(), reasoning_content: round.thought },
+            { role: "user", content: MISSED_CALL_NUDGE },
+          );
+          round = await runRound({
+            sessionId: args.sessionId,
+            messageId: args.messageId,
+            wire: args.wireBefore,
+            systemExtra: args.systemExtra,
+            ctrl: args.ctrl,
+            acc,
+            start: { body: round.body, reasoning: round.reasoning },
+            continueFinal: null,
+            directive: undefined,
+            extraSystem: args.extraSystem,
+            tools: args.tools,
+            trail: [...trail],
+            note: "nudged: its thinking was cut short before it made a tool call",
+          });
+          continue;
+        }
         /* Results came back and the model said nothing — it thought, then
            stopped. Ask once, plainly, for the answer (or the next call). */
         if (trail.length && !round.fresh.trim() && !nudged) {
@@ -2089,15 +2163,7 @@ export function App() {
         break;
       }
 
-      let room =
-        windowLimit -
-        windowUsed(round.timings, {
-          messages: args.wireBefore,
-          system: [settings.systemPrompt, ...args.systemExtra, ...(args.extraSystem ?? [])],
-          tools: args.tools,
-          trail,
-          reply: round.fresh + round.thought,
-        });
+      let room = roomLeft();
       const writes = (name: string) => name === "workspace_write";
       if (room < MIN_RESULT_ROOM && !runnable.some((c) => writes(c.name))) {
         stopped = { by: "window" };
@@ -3226,11 +3292,11 @@ function SettingsModal({
             }
           />
         </label>
-        <div className="group-label">Workspace writes</div>
+        <div className="group-label">Workspace files</div>
         <p className="hint">
-          The model can write text files with <code>workspace_write</code>. They land only in{" "}
-          <code>./workspace/model/</code> — it can create, replace and append to files there, and
-          cannot touch anything else in the workspace. Up to {WS_MAX_WRITES_PER_TURN} writes a turn,
+          The model can write text files with <code>workspace_write</code> and read them back with{" "}
+          <code>workspace_read</code>, only in <code>./workspace/model/</code> — it can create, replace,
+          append to and read files there, and cannot reach anything else in the workspace. Up to {WS_MAX_WRITES_PER_TURN} writes a turn,
           2 MB a file.
         </p>
         <label className="tiny-check block">
@@ -3239,7 +3305,7 @@ function SettingsModal({
             checked={settings.workspaceWrite}
             onChange={(e) => onChange({ ...settings, workspaceWrite: e.target.checked })}
           />
-          let the model write files into ./workspace/model
+          let the model write and read files in ./workspace/model
         </label>
         <div className="group-label">Library &amp; skills</div>
         <p className="hint">

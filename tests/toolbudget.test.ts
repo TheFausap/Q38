@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { estimateTokens } from "../src/lib/context.ts";
 import { toolBriefing } from "../src/lib/toolbrief.ts";
-import { budgetScale, constructTokens, fitResult, stopText, toolLimits, toolWindow, windowUsed } from "../src/lib/toolbudget.ts";
+import { readText } from "../src/lib/workspace.ts";
+import { budgetScale, constructTokens, fitResult, missedCall, stopText, toolLimits, toolWindow, thinkingWasCut, windowUsed } from "../src/lib/toolbudget.ts";
 
 const user = (content: string) => ({ id: "u", role: "user" as const, content });
 
@@ -54,5 +55,18 @@ assert.doesNotMatch(stopText({ by: "rounds" }, 24, 4).notice, /raise/, "4x is th
 assert.match(stopText({ by: "caps", names: ["doc_read", "doc_read"] }, 6, 1).notice, /: doc_read reached.*raise/);
 assert.doesNotMatch(stopText({ by: "caps", names: ["doc_add", "workspace_write"] }, 6, 1).notice, /raise/, "raising does not help these");
 assert.match(stopText({ by: "window" }, 6, 1).notice, /context window is nearly full/);
+
+const cutLine = "\n\nI have thought about this long enough; time to give my answer.\n";
+const ws = ["recall", "workspace_write"];
+assert.ok(thinkingWasCut(`draft${cutLine}`));
+assert.ok(!thinkingWasCut(`${cutLine} and then it went on`), "only where the thinking ends");
+assert.ok(missedCall(`then workspace_write it${cutLine}`, "files written", ws));
+assert.ok(missedCall(`hmm${cutLine}`, "  ", ws), "cut and silent");
+assert.ok(!missedCall(`as I recall${cutLine}`, "The answer is 4.", ws), "a plain answer is left alone");
+assert.ok(!missedCall("then workspace_write it", "files written", ws), "nothing was cut");
+assert.equal(four.caps.workspace_read, 4 * one.caps.workspace_read);
+
+const slice = readText({}, { ok: true, path: "model/a.md", content: "```js\n1\n```", start: 1, end: 3, total: 9 });
+assert.match(slice, /lines 1–3 of 9[\s\S]*start 4[\s\S]*\n````\n```js/, "its own fences stay inside");
 
 console.log("tool budget checks passed");

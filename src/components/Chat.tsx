@@ -664,7 +664,7 @@ function Think({ text, live }: { text: string; live: boolean }) {
 
 /** Worth showing: more than one round, or a round that went oddly. */
 function showTrace(trace: RoundTrace[]): boolean {
-  return trace.length > 1 || trace.some((r) => r.via || r.note || r.reason === "length" || (!r.text && !r.calls.length));
+  return trace.length > 1 || trace.some((r) => r.via || r.note || r.cut || r.reason === "length" || (!r.text && !r.calls.length));
   /* (an empty round is exactly what someone debugging a stalled turn needs to see) */
 }
 
@@ -693,6 +693,7 @@ function TurnTrace({ trace }: { trace: RoundTrace[] }) {
               {` · ${kchars(r.text)} text · ${kchars(r.thinking)} thinking`}
               {r.generated != null ? ` · ${r.generated} tok generated` : ""}
               {r.prompt != null ? ` of a ${r.prompt}-tok prompt` : ""}
+              {r.cut ? <span className="hot"> · thinking cut short by the server (max_tokens)</span> : null}
               {!r.text && !r.calls.length ? " · said nothing" : ""}
               {r.note ? <em> — {r.note}</em> : null}
             </li>

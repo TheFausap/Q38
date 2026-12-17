@@ -76,6 +76,8 @@ export type RoundTrace = {
   /** llama-server's own counts for the round, when it sent them */
   prompt?: number;
   generated?: number;
+  /** the server ended the thinking early to leave room for the answer */
+  cut?: boolean;
   note?: string;
 };
 

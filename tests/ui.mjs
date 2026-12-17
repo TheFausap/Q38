@@ -218,6 +218,24 @@ const stub = http.createServer((req, res) => {
       res.end();
       return;
     }
+    /* CUTPLEASE: the server ends the thinking, and the reply claims a write that never happened */
+    const said = JSON.stringify(body.messages);
+    if (/CUTPLEASE/.test(newestText)) {
+      chunk({ choices: [{ index: 0, delta: { reasoning_content: "Draft: print(2). Then workspace_write it.\n\nI have thought about this long enough; time to give my answer.\n" }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: { content: "Files written." }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], timings: { prompt_n: 900, predicted_n: 60 } });
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    }
+    if (/Workbench note/.test(newestText) && !body.messages.some((m) => m.role === "tool")) {
+      emit("workspace_read", '{"path":"src/a.py"}');
+      return;
+    }
+    if (/Workbench note/.test(newestText) && !said.includes("### Created")) {
+      emit("workspace_write", JSON.stringify({ path: "src/b.py", content: "print(2)\n" }));
+      return;
+    }
     if (/WRITEPLEASE/.test(newestText) && offered("workspace_write")) {
       emit("workspace_write", JSON.stringify({ path: "src/a.py", content: "print(1)\n" }));
       return;
@@ -335,6 +353,9 @@ const patched = (input, init) => {
   if (url.startsWith("/api/workspace/write")) {
     workspaceWrites.push(JSON.parse(init.body));
     return new Response(JSON.stringify({ ok: true, path: "model/src/a.py", bytes: 9, created: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  if (url.startsWith("/api/workspace/read")) {
+    return new Response(JSON.stringify({ ok: true, path: "model/src/a.py", content: "print(1)", start: 1, end: 1, total: 1 }), { status: 200, headers: { "Content-Type": "application/json" } });
   }
   if (memoryBroken && url.startsWith("/api/memory/")) {
     return Promise.resolve(
@@ -831,6 +852,19 @@ try {
   check(workspaceWrites.length === 1 && writeCalls.length === 2, `an overflowing window ends a run of writes (${workspaceWrites.length} written, ${writeCalls.length} rounds)`);
   const afterWrite = writeCalls[1]?.messages ?? [];
   check(!writeCalls[1]?.tools?.length && afterWrite.some((m) => m.role === "tool" && !/Not run/.test(m.content)), "the file it wrote is reported, then it has to answer");
+
+  /* thinking cut by the server, a write claimed but never made: asked once, it makes it */
+  const beforeCut = calls.length;
+  workspaceWrites.length = 0;
+  await ask("rewrite it CUTPLEASE");
+  const cutCalls = calls.slice(beforeCut);
+  check(cutCalls.length === 4 && workspaceWrites.length === 1 && workspaceWrites[0].path === "src/b.py", `the promised write is made after one nudge (${cutCalls.length} rounds)`);
+  const nudgeWire = cutCalls[1]?.messages ?? [];
+  check(/Draft: print\(2\)/.test(nudgeWire[nudgeWire.length - 2]?.reasoning_content ?? ""), "the model gets its own draft back");
+  check(cutCalls[2].messages.some((m) => m.role === "tool" && /print\(1\)/.test(m.content)), "workspace_read hands it the file on disk");
+  const cutReply = stored().messages[stored().messages.length - 1];
+  check(cutReply.trace?.[0]?.cut === true && /cut short before it made a tool call/.test(JSON.stringify(cutReply.trace)), "the trace shows the cut and the nudge");
+  check(!/Workbench note/.test(JSON.stringify(stored().messages)), "the nudge stays out of the transcript");
 
   /* --- 12. unarchive brings everything back --------------------------- */
   const unarchive = byText(/unarchive/);

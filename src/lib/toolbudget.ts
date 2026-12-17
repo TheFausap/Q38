@@ -4,7 +4,7 @@ import { GH_MAX_READS_PER_TURN, GH_MAX_SEARCHES_PER_TURN, GH_MAX_TREES_PER_TURN 
 import { SKILL_MAX_LOADS_PER_TURN, SKILL_MAX_SEARCHES_PER_TURN } from "./skills.ts";
 import type { ChatMessage, Timings } from "./types.ts";
 import { MAX_TOOL_HOPS, WEB_MAX_FETCHES_PER_TURN, WEB_MAX_SEARCHES_PER_TURN } from "./web.ts";
-import { WS_MAX_WRITES_PER_TURN } from "./workspace.ts";
+import { WS_MAX_READS_PER_TURN, WS_MAX_WRITES_PER_TURN } from "./workspace.ts";
 
 /**
  * What one reply may spend on tools: rounds, calls per tool, and room in the
@@ -39,6 +39,7 @@ export function toolLimits(setting: unknown): ToolLimits {
       github_search: GH_MAX_SEARCHES_PER_TURN * k,
       github_tree: GH_MAX_TREES_PER_TURN * k,
       github_read: GH_MAX_READS_PER_TURN * k,
+      workspace_read: WS_MAX_READS_PER_TURN * k,
       /* these change the disk, so they do not scale */
       doc_add: DOC_MAX_ADDS_PER_TURN,
       workspace_write: WS_MAX_WRITES_PER_TURN,
@@ -133,3 +134,28 @@ export function fitResult(text: string, room: number): { text: string; cut: bool
   const chars = Math.max(0, Math.floor(room * CHARS_PER_TOKEN) - note.length);
   return { text: text.slice(0, chars) + note, cut: true };
 }
+
+/**
+ * Strata ends a model's thinking itself, to keep room for the answer (by
+ * default once three quarters of max_tokens are spent), and writes this line
+ * where it cut. The reply still finishes with "stop", so this is the only sign.
+ */
+export function thinkingWasCut(thinking: string): boolean {
+  return /I have thought about this long enough; time to give my answer\.\s*$/.test(thinking);
+}
+
+/**
+ * A round whose thinking was cut, and that made no call: did it stop short of
+ * one it had planned? Either it said nothing, or the thinking names a tool on
+ * offer. Names without "_" are ordinary words ("recall"), so they do not count.
+ */
+export function missedCall(thinking: string, reply: string, offered: string[]): boolean {
+  return thinkingWasCut(thinking) && (!reply.trim() || offered.some((n) => n.includes("_") && thinking.includes(n)));
+}
+
+/** Sent once after such a round, as a user turn the user does not see. */
+export const MISSED_CALL_NUDGE =
+  "[Workbench note, not from the user] The server cut your thinking short to leave room for the answer, and your last " +
+  "message made no tool call. Nothing you planned there has happened: no file was written or changed. If the request still " +
+  "needs a tool call, make it now, working from the draft in your thinking above rather than thinking it through again. " +
+  "If it needs none, say in one or two sentences what was not done, and correct anything you reported as done.";
