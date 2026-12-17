@@ -72,7 +72,7 @@ import {
   unfoldedMessages,
   type ContextUsage,
 } from "./lib/context";
-import { budgetScale, fitResult, MIN_RESULT_ROOM, toolLimits, windowUsed } from "./lib/toolbudget";
+import { budgetScale, fitResult, MIN_RESULT_ROOM, stopText, toolLimits, toolWindow, windowUsed, type ToolStop } from "./lib/toolbudget";
 import { modeById, reasonTag, tagsFromProps, turboVersion, xhighSupported } from "./lib/modes";
 import { toolBriefing, toolNames } from "./lib/toolbrief";
 import { normaliseArgs, parseTextToolCalls, trailingToolCalls } from "./lib/textcalls";
@@ -268,8 +268,6 @@ const RECALL_TOOL = {
     },
   },
 };
-
-/** How many times one turn may go and fetch before it has to answer. */
 
 /** Where the next text goes when a reply is resumed. */
 export type ContinuePlan = {
@@ -1962,8 +1960,10 @@ export function App() {
     /* per-turn caps, per tool: a confused model cannot loop the machine */
     const { rounds: maxHops, caps } = toolLimits(settings.toolBudget);
     /* and the window itself: past this, results would eat into the reply */
-    const windowLimit = resolveBudget(settings, sampling, status?.props ?? null).budget;
-    let windowFull = false;
+    const windowLimit = toolWindow(resolveBudget(settings, sampling, status?.props ?? null));
+    let stopped = { by: "rounds" } as ToolStop;
+    /* the last calls did run, but the next prompt has no room for another round */
+    let outOfRoom = false;
     const used: Record<string, number> = {};
     const sources: { title: string; url: string }[] = [];
     /* The turn's tool exchange, in the shape the model was trained on: its
@@ -2083,7 +2083,11 @@ export function App() {
         break;
       }
       const runnable = called.filter((c) => (used[c.name] ?? 0) < (caps[c.name] ?? 4));
-      if (!runnable.length) break; // every call is over its cap: the final round answers
+      if (!runnable.length) {
+        /* every call is over its cap: the final round answers */
+        stopped = { by: "caps", names: called.map((c) => c.name) };
+        break;
+      }
 
       let room =
         windowLimit -
@@ -2096,7 +2100,7 @@ export function App() {
         });
       const writes = (name: string) => name === "workspace_write";
       if (room < MIN_RESULT_ROOM && !runnable.some((c) => writes(c.name))) {
-        windowFull = true;
+        stopped = { by: "window" };
         break;
       }
 
@@ -2114,7 +2118,6 @@ export function App() {
         }
         /* a write costs almost nothing to report, and its text is already paid for */
         if (room < MIN_RESULT_ROOM && !writes(c.name)) {
-          windowFull = true;
           responses.push({
             role: "tool",
             tool_call_id: c.id,
@@ -2125,7 +2128,6 @@ export function App() {
         used[c.name] = (used[c.name] ?? 0) + 1;
         const r = await runOne(c);
         const fitted = writes(c.name) ? { text: r.text, cut: false } : fitResult(r.text, room);
-        if (fitted.cut) windowFull = true;
         room -= estimateTokens(fitted.text);
         responses.push({ role: "tool", tool_call_id: c.id, content: fitted.text });
         hop.recalled += r.stats.recalled;
@@ -2157,6 +2159,13 @@ export function App() {
         skillsRead: hop.skills.length ? [...new Set([...(m.skillsRead ?? []), ...hop.skills])] : m.skillsRead,
         docsUsed: hop.docs.length ? [...new Set([...(m.docsUsed ?? []), ...hop.docs])] : m.docsUsed,
       }));
+      /* writes run even in a full window, but their text is in the next prompt:
+         once that and the reply no longer fit, this was the last round */
+      if (room < 0) {
+        stopped = { by: "window" };
+        outOfRoom = true;
+        break;
+      }
       round = await runRound({
         sessionId: args.sessionId,
         messageId: args.messageId,
@@ -2177,29 +2186,25 @@ export function App() {
        further…") and never answered. Answer those calls with "not run", and
        give it one last round with no tools on offer, so the turn ends with an
        answer built from everything it read. */
-    if (!args.ctrl.signal.aborted && round.finish.calls?.length) {
-      const pending = asWireCalls(round.finish.calls);
-      const why = windowFull
-        ? "The context window is nearly full."
-        : "The tool budget for this turn is used up.";
-      setWebNotice(
-        windowFull
-          ? "Tools stopped: the context window is nearly full. The reply uses what was read so far; send another message to go on."
-          : `Tools stopped: this reply used its tool budget (${hops} of ${maxHops} rounds). Send another message to go on, or raise the tool budget in Setup.`,
-      );
-      trail.push(
-        {
-          role: "assistant",
-          content: round.fresh.trim(),
-          ...(round.thought ? { reasoning_content: round.thought } : {}),
-          tool_calls: pending.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })),
-        },
-        ...pending.map((c) => ({
-          role: "tool",
-          tool_call_id: c.id,
-          content: `### Not run\n${why}`,
-        })),
-      );
+    if (!args.ctrl.signal.aborted && (outOfRoom || round.finish.calls?.length)) {
+      const pending = outOfRoom ? [] : asWireCalls(round.finish.calls ?? []);
+      const { why, notice, note } = stopText(stopped, maxHops, settings.toolBudget);
+      setWebNotice(notice);
+      if (pending.length) {
+        trail.push(
+          {
+            role: "assistant",
+            content: round.fresh.trim(),
+            ...(round.thought ? { reasoning_content: round.thought } : {}),
+            tool_calls: pending.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })),
+          },
+          ...pending.map((c) => ({
+            role: "tool",
+            tool_call_id: c.id,
+            content: `### Not run\n${why}`,
+          })),
+        );
+      }
       round = await runRound({
         sessionId: args.sessionId,
         messageId: args.messageId,
@@ -2218,7 +2223,7 @@ export function App() {
         ],
         tools: undefined,
         trail: [...trail],
-        note: windowFull ? "tools stopped: the context window is nearly full" : "tools stopped: the tool budget was used up",
+        note,
       });
     }
     if (sources.length) {
@@ -2638,7 +2643,7 @@ export function App() {
     if (!session) return;
     const tag = reasonTag(session.family, "help", tagsFromProps(status?.props));
     void send(
-      `${tag || "{REASON:help}"} I am using the Q38 coder workbench with construct ${session.modeId}. Show the detailed help menu, then recommend the best mode sequence for software engineering work.`,
+      `${tag ? `${tag} ` : ""}I am using the Q38 coder workbench with construct ${session.modeId}. Show the detailed help menu, then recommend the best mode sequence for software engineering work.`,
     );
   };
 

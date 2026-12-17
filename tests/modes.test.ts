@@ -38,11 +38,19 @@ assert.ok(!xhighSupported(modeById("ultra"), v2));
 assert.equal(reasonTag("xhigh", "help", v2), "{REASON:xhelp}");
 assert.equal(reasonTag("instruct", "off", v2), "{REASON:off}");
 
+const bare = tagsFromProps(props(["coder", "logic"]));
+assert.equal(reasonTag("reasoning", "off", bare), "{REASON:off}", "off is sent even when the list leaves it out");
+assert.ok(modeSupported(modeById("off"), bare));
+assert.equal(reasonTag("reasoning", "help", bare), "");
+
 for (const unknown of [null, undefined, {}, { chat_template: "{{ messages }}" }]) {
   assert.equal(tagsFromProps(unknown), null);
 }
 assert.ok(!modeSupported(modeById("agi-musk-curie"), null) && modeSupported(modeById("coder"), null), "unknown: the V1 list");
 assert.ok(!xhighSupported(modeById("coder"), null) && xhighSupported(modeById("logic"), null));
+
+assert.equal(reasonTag("xhigh", "coder", null), "{REASON:coder}", "unknown: no V2-only variant is sent either");
+assert.equal(reasonTag("xhigh", "logic", null), "{REASON:xlogic}");
 
 const rest = DEFAULT_SYSTEM.slice(DEFAULT_SYSTEM.indexOf(" Prefer complete"));
 for (const name of ["Qwen3.8-27B Jumbo Fusion IQ 747-900 Turbo-Brilliance (NEO MTP)", "Qwen3.8-27B Turbo-Brilliance (NEO MAX MTP)"]) {

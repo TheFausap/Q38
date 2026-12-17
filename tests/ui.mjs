@@ -76,6 +76,7 @@ const SEARCH_PORT = 8176;
 
 /* ---------------------------------------------------- stub llama-server */
 const calls = [];
+const workspaceWrites = [];
 /** asks already answered, keyed `<tool>::<the user message that asked>` */
 const answered = new Set();
 const stub = http.createServer((req, res) => {
@@ -148,7 +149,8 @@ const stub = http.createServer((req, res) => {
         ],
       });
       /* FULLPLEASE: most of the 3000-token window is already spent, mostly from cache */
-      const timings = /FULLPLEASE/.test(newestText) ? { prompt_n: 100, cache_n: 2500, predicted_n: 20 } : { prompt_n: 900, predicted_n: 20 };
+      /* WRITEPLEASE: past the window already, so each write would grow an overflowing prompt */
+      const timings = /WRITEPLEASE/.test(newestText) ? { prompt_n: 100, cache_n: 2800, predicted_n: 20 } : /FULLPLEASE/.test(newestText) ? { prompt_n: 100, cache_n: 2500, predicted_n: 20 } : { prompt_n: 900, predicted_n: 20 };
       chunk({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], timings });
       res.write("data: [DONE]\n\n");
       res.end();
@@ -214,6 +216,10 @@ const stub = http.createServer((req, res) => {
       chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], timings: { prompt_n: 900, predicted_n: 60 } });
       res.write("data: [DONE]\n\n");
       res.end();
+      return;
+    }
+    if (/WRITEPLEASE/.test(newestText) && offered("workspace_write")) {
+      emit("workspace_write", JSON.stringify({ path: "src/a.py", content: "print(1)\n" }));
       return;
     }
     if (greedy && offered("skill_load")) {
@@ -325,6 +331,11 @@ const realFetch = globalThis.fetch;
 let memoryBroken = false;
 const patched = (input, init) => {
   const url = typeof input === "string" ? input : input?.url ?? String(input);
+  /* the model's writes are answered here, so a test never touches ./workspace */
+  if (url.startsWith("/api/workspace/write")) {
+    workspaceWrites.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ ok: true, path: "model/src/a.py", bytes: 9, created: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
   if (memoryBroken && url.startsWith("/api/memory/")) {
     return Promise.resolve(
       new Response(JSON.stringify({ ok: false, error: "the disk is not answering" }), {
@@ -812,6 +823,14 @@ try {
   check(fullCalls.length === 2, `no tool runs without room for its result (${fullCalls.length} rounds)`);
   check(!fullCalls[1].tools?.length && /context window is nearly full/.test(JSON.stringify(fullCalls[1].messages)), "the model is told why, and answers");
   check(/Tools stopped: the context window is nearly full/.test(allText()), "and so is the user");
+
+  /* a write still runs in a full window, but no second round of them is offered */
+  const beforeWrite = calls.length;
+  await ask("scaffold it WRITEPLEASE");
+  const writeCalls = calls.slice(beforeWrite);
+  check(workspaceWrites.length === 1 && writeCalls.length === 2, `an overflowing window ends a run of writes (${workspaceWrites.length} written, ${writeCalls.length} rounds)`);
+  const afterWrite = writeCalls[1]?.messages ?? [];
+  check(!writeCalls[1]?.tools?.length && afterWrite.some((m) => m.role === "tool" && !/Not run/.test(m.content)), "the file it wrote is reported, then it has to answer");
 
   /* --- 12. unarchive brings everything back --------------------------- */
   const unarchive = byText(/unarchive/);

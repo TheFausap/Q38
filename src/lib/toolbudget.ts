@@ -1,4 +1,4 @@
-import { estimateTokens, messagesTokens } from "./context.ts";
+import { CHARS_PER_TOKEN, estimateTokens, messagesTokens, type ContextBudget } from "./context.ts";
 import { DOC_MAX_ADDS_PER_TURN, DOC_MAX_READS_PER_TURN, DOC_MAX_SEARCHES_PER_TURN } from "./library.ts";
 import { GH_MAX_READS_PER_TURN, GH_MAX_SEARCHES_PER_TURN, GH_MAX_TREES_PER_TURN } from "./github.ts";
 import { SKILL_MAX_LOADS_PER_TURN, SKILL_MAX_SEARCHES_PER_TURN } from "./skills.ts";
@@ -12,6 +12,7 @@ import { WS_MAX_WRITES_PER_TURN } from "./workspace.ts";
  * so a larger budget can never push the prompt past the context.
  */
 
+/** How many times one turn may go to the memory on disk before it has to answer. */
 const MAX_RECALL_HOPS = 2;
 /** Below this much free room a lookup is not worth running. */
 export const MIN_RESULT_ROOM = 300;
@@ -42,6 +43,39 @@ export function toolLimits(setting: unknown): ToolLimits {
       doc_add: DOC_MAX_ADDS_PER_TURN,
       workspace_write: WS_MAX_WRITES_PER_TURN,
     },
+  };
+}
+
+/** These change the disk, so their caps stay put whatever the setting. */
+const UNSCALED = new Set(["doc_add", "workspace_write"]);
+
+/**
+ * Prompt tokens the tools may fill. With no known window there is nothing to
+ * check against: the fallback size is a guess, far under what most servers run.
+ */
+export function toolWindow(budget: ContextBudget): number {
+  return budget.source === "fallback" ? Infinity : budget.budget;
+}
+
+/** Why the tool loop ended while the model was still asking. */
+export type ToolStop = { by: "window" } | { by: "rounds" } | { by: "caps"; names: string[] };
+
+/** The stop in words: for the model, for the banner, and for the turn trace. */
+export function stopText(stop: ToolStop, rounds: number, setting: unknown): { why: string; notice: string; note: string } {
+  if (stop.by === "window") {
+    return {
+      why: "The context window is nearly full.",
+      notice: "Tools stopped: the context window is nearly full. The reply uses what was read so far; send another message to go on.",
+      note: "tools stopped: the context window is nearly full",
+    };
+  }
+  const names = stop.by === "caps" ? [...new Set(stop.names)] : [];
+  const canRaise = budgetScale(setting) < 4 && (!names.length || names.some((n) => !UNSCALED.has(n)));
+  const what = names.length ? `${names.join(", ")} reached the limit for one reply` : `this reply used all ${rounds} rounds of tool calls`;
+  return {
+    why: "The tool budget for this turn is used up.",
+    notice: `Tools stopped: ${what}. Send another message to go on${canRaise ? ", or raise the tool budget in Setup" : ""}.`,
+    note: `tools stopped: the tool budget was used up${names.length ? ` (${names.join(", ")})` : ""}`,
   };
 }
 
@@ -96,6 +130,6 @@ export function windowUsed(
 export function fitResult(text: string, room: number): { text: string; cut: boolean } {
   if (estimateTokens(text) <= room) return { text, cut: false };
   const note = "\n\n[Cut here: the context window is nearly full. The rest was not read.]";
-  const chars = Math.max(0, Math.floor(room * 3.6) - note.length);
+  const chars = Math.max(0, Math.floor(room * CHARS_PER_TOKEN) - note.length);
   return { text: text.slice(0, chars) + note, cut: true };
 }

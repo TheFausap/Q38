@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { estimateTokens } from "../src/lib/context.ts";
 import { toolBriefing } from "../src/lib/toolbrief.ts";
-import { budgetScale, constructTokens, fitResult, toolLimits, windowUsed } from "../src/lib/toolbudget.ts";
+import { budgetScale, constructTokens, fitResult, stopText, toolLimits, toolWindow, windowUsed } from "../src/lib/toolbudget.ts";
 
 const user = (content: string) => ({ id: "u", role: "user" as const, content });
 
@@ -42,5 +42,17 @@ assert.ok(windowUsed({}, sent) >= 1000 + 2800 + 100, "with no counts: an estimat
 assert.deepEqual(fitResult("short", 100), { text: "short", cut: false });
 const cut = fitResult("x".repeat(10_000), 500);
 assert.ok(cut.cut && estimateTokens(cut.text) <= 500 && /Cut here/.test(cut.text));
+
+const window = { nCtx: 24_576, reserve: 8192, margin: 192, budget: 16_192 };
+assert.equal(toolWindow({ ...window, source: "fallback" }), Infinity, "a guessed window never stops a tool");
+assert.equal(toolWindow({ ...window, source: "props" }), 16_192);
+assert.equal(toolWindow({ ...window, source: "settings" }), 16_192);
+assert.equal(fitResult("x".repeat(10_000), Infinity).cut, false);
+
+assert.match(stopText({ by: "rounds" }, 6, 1).notice, /all 6 rounds.*raise the tool budget/);
+assert.doesNotMatch(stopText({ by: "rounds" }, 24, 4).notice, /raise/, "4x is the top");
+assert.match(stopText({ by: "caps", names: ["doc_read", "doc_read"] }, 6, 1).notice, /: doc_read reached.*raise/);
+assert.doesNotMatch(stopText({ by: "caps", names: ["doc_add", "workspace_write"] }, 6, 1).notice, /raise/, "raising does not help these");
+assert.match(stopText({ by: "window" }, 6, 1).notice, /context window is nearly full/);
 
 console.log("tool budget checks passed");

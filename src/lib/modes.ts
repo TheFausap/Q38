@@ -515,8 +515,12 @@ export function turboVersion(tags: TagSet): string | null {
   return [...tags].some((t) => t.startsWith("agi-")) ? "V2.0" : "V1";
 }
 
-/** Unknown template: assume only what every version has. */
+/**
+ * Unknown template: assume only what every version has. `off` is a switch rather
+ * than a construct, so it holds even when the list leaves it out.
+ */
 export function modeSupported(mode: ModeDef, tags: TagSet): boolean {
+  if (mode.id === "off") return true;
   return tags ? tags.has(mode.id) : mode.group !== "agi";
 }
 
@@ -534,10 +538,10 @@ export function xhighSupported(mode: ModeDef, tags: TagSet): boolean {
  */
 export function reasonTag(family: ModeFamily, id: string, tags: TagSet = null): string {
   const mode = modeById(id);
-  if (tags && !tags.has(mode.id)) return "";
   if (mode.id === "off") return "{REASON:off}";
+  if (tags && !tags.has(mode.id)) return "";
   if (family === "instruct") return `{REASON:i${mode.id}}`;
-  if (family === "xhigh" && mode.xhigh && (!tags || tags.has(`x${mode.id}`))) return `{REASON:x${mode.id}}`;
+  if (family === "xhigh" && xhighSupported(mode, tags)) return `{REASON:x${mode.id}}`;
   return `{REASON:${mode.id}}`;
 }
 
