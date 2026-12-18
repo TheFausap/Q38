@@ -104,7 +104,7 @@ npm install
 npm run dev
 ```
 
-Vite binds `0.0.0.0:5173`. Long generations (slow GPU, big `xhigh` traces) are streamed with **no idle timeout** — stop with the UI button or Escape. The bundled middleware exposes:
+Vite binds `127.0.0.1:5173`, this machine only; `HOST=0.0.0.0 npm run dev` opens it to the network (see *Listening* below). Long generations (slow GPU, big `xhigh` traces) are streamed with **no idle timeout** — stop with the UI button or Escape. The bundled middleware exposes:
 
 | Route | Role |
 | --- | --- |
@@ -373,10 +373,28 @@ could carry instructions planted for it, so Q38 never runs it outside a sandbox:
 - **Docker:** the `python-runner` container (above).
 - **Anywhere else** (macOS, Windows without Docker), the tool is not offered.
 
-Every run has at most 60 seconds; the Stop button kills it, child processes included.
-Runs queue one at a time. A turn may run Python 4 times on the normal tool budget.
+Every run has at most 10 minutes (`Q38_PYTHON_MAX_SECONDS`; the model may ask for less);
+the Stop button kills it, child processes included. A run may write files of up to 512 MB
+and add at most 2 GB or 20,000 files to `./workspace/model`; past that it is stopped.
+Each run starts with an empty home and `/tmp`, so nothing one run leaves there reaches the
+next. Runs queue one at a time. The server runs nothing unless Setup → Python is on in
+the saved settings, whatever a request says. A turn may run Python 4 times on the normal tool budget.
 Files a run writes land in `./workspace/model`, where you may later run them yourself,
 outside the sandbox: read them first.
+
+## Listening
+
+Q38 listens on `127.0.0.1` by default, `npm run dev`, `npm start` and the Docker image
+alike, and answers only to the names `localhost`, `127.0.0.1` and `[::1]`, so another
+site's page cannot reach it by rebinding its own domain to this machine. Requests that
+change something must come from Q38's own page: another site's page is refused, even
+with a form-style request that skips the browser's CORS check.
+
+To use Q38 from other machines on your network, set `HOST=0.0.0.0` (with Docker,
+`Q38_HOST=0.0.0.0`) and list the names you will open it by in `Q38_ALLOWED_HOSTS`, for
+example `Q38_ALLOWED_HOSTS=workstation.lan,192.168.1.20`. With `HOST=0.0.0.0` and no list,
+any name is answered. Q38 has no login: anyone who can reach it can use your models,
+your GitHub token and, with Python on, run code in the sandbox.
 
 ## Library
 

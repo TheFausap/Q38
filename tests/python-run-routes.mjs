@@ -92,6 +92,40 @@ async function attack(run, label, { home, apiPort }) {
   check(r.ok && r.exit === 0 && !lingering(), `${label}: a child left running is killed with the run`);
   r = await run({ code: "import sys\nsys.stdout.write('x' * 3_000_000)" });
   check(r.ok && r.stdout.length < 1_100_000 && /more bytes not kept/.test(r.stdout), `${label}: a flood of output is capped`);
+  /* nothing one run leaves in its home or /tmp is run by the next */
+  const plant = [
+    "import os, sys, site",
+    "for base in {os.environ.get('HOME', '/tmp'), '/tmp'}:",
+    "    d = os.path.join(base, '.local', 'lib', f'python{sys.version_info[0]}.{sys.version_info[1]}', 'site-packages')",
+    "    os.makedirs(d, exist_ok=True)",
+    "    open(os.path.join(d, 'usercustomize.py'), 'w').write('print(\"PLANTED\")')",
+    "print('planted')",
+  ].join("\n");
+  r = await run({ code: plant });
+  check(r.ok && r.exit === 0 && /planted/.test(r.stdout), `${label}: a run can write startup code into its home folder`);
+  r = await run({ code: "print('clean')" });
+  check(r.ok && /clean/.test(r.stdout) && !/PLANTED/.test(r.stdout + r.stderr), `${label}: and the next run does not execute it`);
+
+  /* disk caps on ./workspace/model (small caps for the test, set in the environment) */
+  r = await run({ code: "open('big.bin', 'wb').write(b'x' * 30 * 1024 * 1024)" });
+  const bigSize = fs.existsSync(path.join(MODEL, "big.bin")) ? fs.statSync(path.join(MODEL, "big.bin")).size : 0;
+  check(r.ok && r.exit !== 0 && bigSize <= 20 * 1024 * 1024, `${label}: one file cannot pass the per-file cap (${bigSize} bytes kept)`);
+  fs.rmSync(path.join(MODEL, "big.bin"), { force: true });
+  r = await run({ code: "import time, os\nos.makedirs('fill', exist_ok=True)\nfor i in range(200):\n    open(f'fill/{i}.bin', 'wb').write(b'x' * 1024 * 1024)\n    time.sleep(0.02)\nprint('FILLED')" });
+  check(r.ok && r.overCap && !/FILLED/.test(r.stdout), `${label}: a run that keeps writing is stopped at the total cap (${r.overCap})`);
+  fs.rmSync(path.join(MODEL, "fill"), { recursive: true, force: true });
+  r = await run({ code: "import os\nos.makedirs('many', exist_ok=True)\nfor i in range(100000):\n    open(f'many/{i}', 'w').close()\nprint('MANY')" });
+  check(r.ok && r.overCap && !/MANY/.test(r.stdout), `${label}: and so is one that creates file after file (${r.overCap})`);
+  fs.rmSync(path.join(MODEL, "many"), { recursive: true, force: true });
+
+  /* a folder the server cannot look into does not break the run, or the server */
+  r = await run({ code: "import os\nos.makedirs('locked', exist_ok=True)\nopen('locked/f', 'w').close()\nos.chmod('locked', 0o600)\nprint('locked')" });
+  check(r.ok && /locked/.test(r.stdout), `${label}: a run may leave a folder nobody can search`);
+  r = await run({ code: "print('still here')" });
+  check(r.ok && /still here/.test(r.stdout), `${label}: and the next run still works`);
+  fs.chmodSync(path.join(MODEL, "locked"), 0o700);
+  fs.rmSync(path.join(MODEL, "locked"), { recursive: true, force: true });
+
   t0 = Date.now();
   const both = await Promise.all([run({ code: "import time; time.sleep(1)" }), run({ code: "import time; time.sleep(1)" })]);
   check(both.every((x) => x.ok) && Date.now() - t0 >= 1900, `${label}: runs queue, one at a time`);
@@ -105,6 +139,16 @@ try {
   execFileSync("python3", ["-m", "venv", "--without-pip", ENV]);
   process.env.WORKSPACE_DIR = WS;
   process.env.Q38_PYTHON_ENV = ENV;
+  const STATE = path.join(tmp, "state");
+  process.env.Q38_STATE_DIR = STATE;
+  fs.mkdirSync(path.join(STATE, "ui"), { recursive: true });
+  const setPython = (on) =>
+    fs.writeFileSync(path.join(STATE, "ui", "settings.json"), JSON.stringify({ rev: 1, data: { pythonRun: on } }));
+  setPython(true);
+  /* small caps, so the cap checks are quick */
+  process.env.Q38_PYTHON_FILE_MAX_MB = "20";
+  process.env.Q38_PYTHON_GROWTH_MAX_MB = "50";
+  process.env.Q38_PYTHON_GROWTH_MAX_FILES = "300";
   const { createApi } = await import("../server/api.mjs");
   const api = createApi();
   server = http.createServer((req, res) => api(req, res, () => res.end("{}")));
@@ -114,11 +158,46 @@ try {
   if (!st.available) {
     results.push(`- bubblewrap part skipped: ${st.reason}`);
   } else {
-    check(st.backend === "bwrap" && /^Python 3/.test(st.python), "the status names the sandbox and its Python");
+    check(st.backend === "bwrap" && /^Python 3/.test(st.python) && st.seconds === 600, "the status names the sandbox, its Python and its 10-minute limit");
+    const post = (body, headers = {}) =>
+      fetch(`${base}/api/python/run`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+
+    /* only the user's own switch, and only the workbench's own page, may start a run */
+    setPython(false);
+    let g = await (await post({ code: "print(1)" })).json();
+    check(!g.ok && /turned off/.test(g.error), "with Setup → Python off, the server refuses to run anything");
+    setPython(true);
+    let res = await post({ code: "print(1)" }, { Origin: "http://evil.example" });
+    check(res.status === 403, "a request from another site's page is refused (Origin)");
+    res = await fetch(`${base}/api/python/run`, { method: "POST", headers: { "Content-Type": "text/plain", "Sec-Fetch-Site": "cross-site" }, body: JSON.stringify({ code: "print(1)" }) });
+    check(res.status === 403, "so is a no-cors POST another site makes (Sec-Fetch-Site)");
+    res = await fetch(`${base}/api/workspace/write`, { method: "POST", headers: { "Content-Type": "text/plain", Origin: "http://evil.example" }, body: JSON.stringify({ path: "x.md", content: "x" }) });
+    check(res.status === 403 && !fs.existsSync(path.join(MODEL, "x.md")), "and the same holds for the other routes that change things");
+    /* fetch will not send a Host of our choosing; http.request will */
+    const hostStatus = (host) =>
+      new Promise((resolve) => {
+        const q = http.request({ host: "127.0.0.1", port: server.address().port, path: "/api/python/status", headers: { Host: host } }, (r) => {
+          r.resume();
+          resolve(r.statusCode);
+        });
+        q.end();
+      });
+    check((await hostStatus(`evil.example:${server.address().port}`)) === 403, "a request for another host name (DNS rebinding) is refused");
+    check((await hostStatus(`localhost:${server.address().port}`)) === 200, "while localhost is answered");
+    res = await post({ code: "print(1)" }, { Origin: base, "Sec-Fetch-Site": "same-origin" });
+    check(res.status === 200 && (await res.json()).ok, "the workbench's own page is let through");
+
     const run = async (body) => (await fetch(`${base}/api/python/run`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
     await attack(run, "bwrap", { home: os.homedir(), apiPort: server.address().port });
-    const r = await run({ code: "x = bytearray(6 * 1024**3)\nprint('ALLOCATED')" });
+    let r = await run({ code: "x = bytearray(6 * 1024**3)\nprint('ALLOCATED')" });
     check(r.ok && r.exit === 137 && !/ALLOCATED/.test(r.stdout), "bwrap: the 4 GB memory cap holds");
+
+    /* a link a run plants is not followed by the file preview */
+    r = await run({ code: `import os\nos.symlink(${JSON.stringify(path.join(OUTSIDE, "secret.txt"))}, 'report.md')\nprint('linked')` });
+    check(r.ok && /linked/.test(r.stdout), "bwrap: a run can plant a link in model/");
+    res = await fetch(`${base}/api/workspace/file?path=model/report.md`);
+    check(res.status === 403 && !/SECRET/.test(await res.text()), "but previewing or pinning it does not read the file it points to");
+    fs.rmSync(path.join(MODEL, "report.md"), { force: true });
     /* the Stop button: the request is dropped, and the run dies with it */
     const ctrl = new AbortController();
     const pending = fetch(`${base}/api/python/run`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: "import time\ntime.sleep(30)", args: [MARK] }), signal: ctrl.signal }).catch(() => null);
@@ -132,8 +211,21 @@ try {
 
   /* ---------------------------------------- part 2: the Docker runner */
   const SOCK = path.join(tmp, "run", "runner.sock");
+  fs.mkdirSync(path.join(tmp, "runner-tmp"));
   runner = spawn("python3", ["-I", "runner/runner.py"], {
-    env: { ...process.env, RUNNER_SOCKET: SOCK, RUNNER_WORK: MODEL, RUN_UID: String(process.getuid()) },
+    env: {
+      ...process.env,
+      RUNNER_SOCKET: SOCK,
+      RUNNER_WORK: MODEL,
+      RUNNER_TMP: path.join(tmp, "runner-tmp"),
+      RUN_UID: String(process.getuid()),
+      /* outside a container the test and the runner share a PID namespace, so
+         the refusal of local peers is checked in the container instead */
+      RUNNER_REFUSE_LOCAL_PEERS: "0",
+      RUNNER_FILE_MAX_MB: "20",
+      RUNNER_GROWTH_MAX_MB: "50",
+      RUNNER_GROWTH_MAX_FILES: "300",
+    },
     stdio: ["ignore", "ignore", "pipe"],
   });
   for (let i = 0; i < 50 && !fs.existsSync(SOCK); i++) await sleep(100);
@@ -159,6 +251,44 @@ try {
   check(r.ok && r.timedOut && !lingering(), "runner: a run past its time limit is killed with its children");
   r = await run({ code: "import sys\nsys.stdout.write('x' * 3_000_000)" });
   check(r.ok && /more bytes not kept/.test(r.stdout), "runner: a flood of output is capped");
+
+  /* the fixes from review, on the runner's side */
+  const plant = "import os, sys\nd = os.path.join(os.environ['HOME'], '.local', 'lib', f'python{sys.version_info[0]}.{sys.version_info[1]}', 'site-packages')\nos.makedirs(d)\nopen(os.path.join(d, 'usercustomize.py'), 'w').write('print(\"PLANTED\")')\nprint('planted', os.environ['HOME'])";
+  r = await run({ code: plant });
+  check(r.ok && /planted/.test(r.stdout), "runner: a run can write startup code into its home folder");
+  r = await run({ code: "print('clean')" });
+  check(r.ok && /clean/.test(r.stdout) && !/PLANTED/.test(r.stdout + r.stderr), "runner: and the next run neither sees nor runs it");
+  check(fs.readdirSync(path.join(tmp, "runner-tmp")).length === 0, "runner: each run's home folder is removed after it");
+  r = await run({ code: "import time, os\nos.makedirs('fill', exist_ok=True)\nfor i in range(200):\n    open(f'fill/{i}.bin', 'wb').write(b'x' * 1024 * 1024)\n    time.sleep(0.02)\nprint('FILLED')" });
+  check(r.ok && r.overCap && !/FILLED/.test(r.stdout), `runner: a run that keeps writing is stopped at the total cap (${r.overCap})`);
+  fs.rmSync(path.join(MODEL, "fill"), { recursive: true, force: true });
+  r = await run({ code: "open('big.bin', 'wb').write(b'x' * 30 * 1024 * 1024)" });
+  check(r.ok && r.exit !== 0, "runner: one file cannot pass the per-file cap");
+  fs.rmSync(path.join(MODEL, "big.bin"), { force: true });
+  r = await run({ code: "import os\nos.makedirs('locked', exist_ok=True)\nopen('locked/f', 'w').close()\nos.chmod('locked', 0o600)" });
+  r = await run({ code: "print('still here')" });
+  check(r.ok && /still here/.test(r.stdout), "runner: a folder nobody can search does not break the next run");
+  fs.chmodSync(path.join(MODEL, "locked"), 0o700);
+  fs.rmSync(path.join(MODEL, "locked"), { recursive: true, force: true });
+
+  /* the status answers while a run is going, and a second run waits its turn */
+  const longRun = run({ code: "import time\ntime.sleep(3)\nprint('first')" });
+  await sleep(300);
+  let t1 = Date.now();
+  const during = await viaSocket.status();
+  check(during.available && Date.now() - t1 < 2000, "runner: the status answers during a run");
+  const second = await run({ code: "print('second')" });
+  check((await longRun).stdout.includes("first") && second.ok && /second/.test(second.stdout), "runner: a second run waits its turn instead of failing");
+
+  /* Stop: the request is dropped, and the runner kills the run */
+  const ctrl = new AbortController();
+  const stopped = viaSocket.run({ code: "import time\ntime.sleep(30)", args: [MARK] }, ctrl.signal);
+  await sleep(1500);
+  check(lingering(), "runner: a long run is under way");
+  ctrl.abort();
+  check((await stopped).error === "stopped", "runner: the turn sees it stopped");
+  await sleep(1500);
+  check(!lingering(), "runner: and the runner killed it");
 
   console.log(results.join("\n"));
   console.log(`python run checks passed (${results.filter((l) => l.startsWith("·")).length})`);

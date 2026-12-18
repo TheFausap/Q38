@@ -23,6 +23,11 @@ services:
     environment:
       # these win over .env: the paths are where the volumes below are mounted
       PORT: ${Q38_PORT:-4173}
+      # this machine only; with host networking that is the host. Q38_HOST=0.0.0.0
+      # opens it to the network (then set Q38_ALLOWED_HOSTS to the names you use)
+      HOST: ${Q38_HOST:-127.0.0.1}
+      Q38_ALLOWED_HOSTS: ${Q38_ALLOWED_HOSTS:-}
+      Q38_PYTHON_MAX_SECONDS: ${Q38_PYTHON_MAX_SECONDS:-600}
       WORKSPACE_DIR: /workspace
       Q38_SKILLS_DIR: /skills
       Q38_STATE_DIR: /data
@@ -72,6 +77,7 @@ services:
       RUN_UID: ${Q38_UID:-1000}
       RUN_GID: ${Q38_GID:-1000}
       RUNNER_MEMORY: 4G
+      RUNNER_MAX_SECONDS: ${Q38_PYTHON_MAX_SECONDS:-600}
     volumes:
       - ./workspace/model:/work
       - q38-run:/run/q38
@@ -85,11 +91,12 @@ volumes:
 # Replace `network_mode: host` with:
 #
 #    ports:
-#      - "4173:4173"
+#      - "127.0.0.1:4173:4173"
 #    extra_hosts:
 #      - "host.docker.internal:host-gateway"
 #
 # and set LLAMA_SERVER_URL=http://host.docker.internal:8080 in .env. Then in
 # Q38, Setup → llama-server URL (and the OCR, embeddings and SearXNG URLs) must
 # use host.docker.internal instead of 127.0.0.1: inside the container,
-# 127.0.0.1 is the container itself.
+# 127.0.0.1 is the container itself. Set Q38_HOST=0.0.0.0 too, since the
+# published port reaches the container from outside it.

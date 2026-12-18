@@ -20,6 +20,8 @@ export type PythonRunOutcome = {
   ms?: number;
   timedOut?: boolean;
   stopped?: boolean;
+  /** why the run was stopped for what it wrote to ./workspace/model */
+  overCap?: string;
   stdout?: string;
   stderr?: string;
   files?: { path: string; bytes: number; created: boolean }[];
@@ -43,30 +45,37 @@ export const PY_MAX_RUNS_PER_TURN = 4;
 /** Characters of output the model gets back from one run. */
 export const PY_OUTPUT_CHARS = 20_000;
 
-export const PYTHON_TOOLS = [
-  {
-    type: "function",
-    function: {
-      name: "python_run",
-      description:
-        "Run Python in a sandbox and get back its output. Either run a script you wrote with workspace_write (path, " +
-        "relative to model/, run from its own folder) or a short snippet (code). numpy, scipy, sympy, matplotlib and " +
-        "torch (CPU) are installed. No network; only the model/ folder can be written, so save plots and results " +
-        "there. At most 60 seconds and 4 GB per run. Use it to check a calculation, test a script before handing it " +
-        "over, or compute a number instead of working it out in your head.",
-      parameters: {
-        type: "object",
-        properties: {
-          path: { type: "string", description: "a .py file under model/, e.g. phase0/checks.py" },
-          code: { type: "string", description: "Python source to run, instead of path" },
-          args: { type: "array", items: { type: "string" }, description: "command-line arguments" },
-          timeout: { type: "integer", description: "seconds, at most 60 (default 60)" },
+/** The tool, with the time limit the sandbox reported. */
+export function pythonTools(seconds = 600) {
+  const limit = seconds % 60 === 0 && seconds >= 120 ? `${seconds / 60} minutes` : `${seconds} seconds`;
+  return [
+    {
+      type: "function",
+      function: {
+        name: "python_run",
+        description:
+          "Run Python in a sandbox and get back its output. Either run a script you wrote with workspace_write (path, " +
+          "relative to model/, run from its own folder) or a short snippet (code). numpy, scipy, sympy, matplotlib and " +
+          "torch (CPU) are installed. No network; only the model/ folder can be written, so save plots and results " +
+          `there. At most ${limit} and 4 GB per run. Use it to check a calculation, test a script before handing it ` +
+          "over, or compute a number instead of working it out in your head. For a long computation, pass a timeout " +
+          "and print progress, so a run stopped at the limit still shows how far it got.",
+        parameters: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "a .py file under model/, e.g. phase0/checks.py" },
+            code: { type: "string", description: "Python source to run, instead of path" },
+            args: { type: "array", items: { type: "string" }, description: "command-line arguments" },
+            timeout: { type: "integer", description: `seconds, at most ${seconds} (default ${seconds})` },
+          },
+          required: [],
         },
-        required: [],
       },
     },
-  },
-];
+  ];
+}
+
+export const PYTHON_TOOLS = pythonTools();
 
 /** A long output kept to its start and its end, where tracebacks and summaries are. */
 export function trimOutput(text: string, max = PY_OUTPUT_CHARS): string {
@@ -89,9 +98,11 @@ export function runText(label: string, out: PythonRunOutcome, max = PY_OUTPUT_CH
     ? " · stopped at the time limit"
     : out.stopped
       ? " · stopped by the user"
-      : out.exit === 137
-        ? " · killed (most likely the 4 GB memory cap)"
-        : "";
+      : out.overCap
+        ? ` · stopped: ${out.overCap}`
+        : out.exit === 137
+          ? " · killed (most likely the 4 GB memory cap)"
+          : "";
   const parts = [`### Ran ${label} · exit ${out.exit} · ${secs} s${why}`];
   const stdout = (out.stdout ?? "").trimEnd();
   const stderr = (out.stderr ?? "").trimEnd();

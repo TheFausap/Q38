@@ -33,7 +33,7 @@ import {
   webSearch,
 } from "./lib/api";
 import { githubCall, githubStatusCheck, pythonRunCall, pythonStatusCheck, workspaceReadCall, workspaceWriteCall } from "./lib/api";
-import { PY_MAX_RUNS_PER_TURN, PYTHON_TOOLS, runText as pythonRunText, type PythonStatus, type RunRecord } from "./lib/python";
+import { PY_MAX_RUNS_PER_TURN, pythonTools, runText as pythonRunText, type PythonStatus, type RunRecord } from "./lib/python";
 import type { OcrInfo, WireMessage } from "./lib/api";
 import {
   GH_MAX_CHARS,
@@ -2593,7 +2593,7 @@ export function App() {
     if (settings.webSearch) offered.push(...WEB_TOOLS);
     if (settings.github && ghStatus?.ok) offered.push(...GITHUB_TOOLS);
     if (settings.workspaceWrite) offered.push(...WORKSPACE_TOOLS);
-    if (settings.pythonRun && pyStatus?.available) offered.push(...PYTHON_TOOLS);
+    if (settings.pythonRun && pyStatus?.available) offered.push(...pythonTools(pyStatus.seconds));
     if (settings.skills) offered.push(...skillTools(skills));
     if (settings.library) offered.push(...libraryTools(libDocs ?? [], { ocr: Boolean(settings.ocrUrl.trim()) }));
     const tools: unknown[] | undefined = offered.length ? offered : undefined;
@@ -3359,8 +3359,9 @@ function SettingsModal({
         <div className="group-label">Python</div>
         <p className="hint">
           The model can run Python with <code>python_run</code>: a script it wrote, or a short snippet. It runs in a
-          sandbox with no network, where only <code>./workspace/model/</code> can be written, for at most 60 seconds
-          and 4 GB a run, up to {PY_MAX_RUNS_PER_TURN} runs a turn. Under <code>npm start</code> the sandbox is
+          sandbox with no network, where only <code>./workspace/model/</code> can be written, for at most{" "}
+          {Math.round((python?.seconds ?? 600) / 60)} minutes and 4 GB a run (<code>Q38_PYTHON_MAX_SECONDS</code> changes
+          the time), and may add at most 2 GB to that folder. Up to {PY_MAX_RUNS_PER_TURN} runs a turn. Under <code>npm start</code> the sandbox is
           bubblewrap (Linux; set it up with <code>npm run python:setup</code>); in Docker it is the{" "}
           <code>python-runner</code> container. The code is the model&apos;s: it may have been steered by a page or a
           paper it read, which is why it never runs outside the sandbox.

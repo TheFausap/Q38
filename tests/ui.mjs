@@ -392,7 +392,7 @@ const patched = (input, init) => {
   }
   /* the sandbox is answered here: the real one is tested in python-run-routes.mjs */
   if (url.startsWith("/api/python/status")) {
-    return new Response(JSON.stringify({ available: true, backend: "bwrap", python: "Python 3.12", packages: ["numpy"] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ available: true, backend: "bwrap", python: "Python 3.12", packages: ["numpy"], seconds: 600 }), { status: 200, headers: { "Content-Type": "application/json" } });
   }
   if (url.startsWith("/api/python/run")) {
     const asked = JSON.parse(init.body);

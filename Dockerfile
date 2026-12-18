@@ -49,7 +49,7 @@ RUN set -eux; \
 
 WORKDIR /app
 ENV NODE_ENV=production \
-    HOST=0.0.0.0 \
+    HOST=127.0.0.1 \
     PORT=4173 \
     Q38_STATE_DIR=/data \
     WORKSPACE_DIR=/workspace \
