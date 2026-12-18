@@ -3,6 +3,9 @@ import react from "@vitejs/plugin-react";
 // @ts-expect-error Vite config loads the JS middleware directly
 import { createApi } from "./server/api.mjs";
 
+/* Node is the runtime here; the project carries no @types/node */
+declare const process: { env: Record<string, string | undefined> };
+
 function q38Api(): Plugin {
   return {
     name: "q38-api",
@@ -35,13 +38,13 @@ export default defineConfig({
     },
   },
   server: {
-    host: true,
+    host: process.env.HOST || "127.0.0.1",
     port: 5173,
     strictPort: true,
     allowedHosts: true,
   },
   preview: {
-    host: true,
+    host: process.env.HOST || "127.0.0.1",
     port: 5173,
     strictPort: true,
     allowedHosts: true,

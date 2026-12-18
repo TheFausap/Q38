@@ -28,4 +28,9 @@ const recallOnly = toolBriefing([tool("recall")]);
 assert.match(recallOnly, /- recall: read earlier conversation/);
 assert.doesNotMatch(recallOnly, /Never tell the user/, "no browsing claim when nothing browses");
 
+const py = toolBriefing([tool("python_run"), tool("workspace_write")]);
+assert.match(py, /you CAN run Python/);
+assert.match(py, /run a script you wrote before telling the user it works/);
+assert.doesNotMatch(toolBriefing([tool("workspace_write")]), /python_run/, "no Python promise without the tool");
+
 console.log("tool briefing checks passed");

@@ -4,7 +4,8 @@ import path from "node:path";
 import { createApi } from "./api.mjs";
 
 const PORT = Number(process.env.PORT || 4173);
-const HOST = process.env.HOST || "0.0.0.0";
+/* this machine only, unless HOST says otherwise (HOST=0.0.0.0 to open it to the network) */
+const HOST = process.env.HOST || "127.0.0.1";
 const dist = path.resolve(process.cwd(), "dist");
 const api = createApi();
 

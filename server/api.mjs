@@ -9,9 +9,10 @@ import { createOcr } from "./ocr.mjs";
 import { findImage, IMAGE_MAX_BYTES, putImage } from "./images.mjs";
 import { currentIndex, publicIndex, readSkill, searchSkills } from "./skills.mjs";
 import { writeDurable, writeJsonDurable } from "./durable.mjs";
-import { loadAll, saveDocs } from "./store.mjs";
+import { loadAll, saveDocs, uiRoot } from "./store.mjs";
 import { githubRead, githubSave, githubSearch, githubStatus, githubTree } from "./github.mjs";
 import { workspaceRead, workspaceWrite, WS_WRITE_MAX_BYTES } from "./workspace-write.mjs";
+import { createPythonRunner } from "./python-run.mjs";
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -92,6 +93,80 @@ function safeJoin(root, rel) {
     throw new Error("path escapes workspace");
   }
   return resolved;
+}
+
+/**
+ * A path under the workspace that stays there once links are followed: a link
+ * planted inside (a python_run can make one in model/) never reads a file
+ * outside. Throws like safeJoin.
+ */
+function realUnder(root, full) {
+  const realRoot = fs.realpathSync(root);
+  const real = fs.realpathSync(full);
+  if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error("path escapes workspace");
+  return real;
+}
+
+/**
+ * Who may call the API at all. The server listens on this machine only by
+ * default (HOST), and then answers only to this machine's own names, so a web
+ * page that rebinds its domain to 127.0.0.1 is refused too. Q38_ALLOWED_HOSTS
+ * (comma-separated host names) widens it; HOST=0.0.0.0 with no list allows any.
+ */
+const LOOPBACK_NAMES = ["localhost", "127.0.0.1", "[::1]"];
+function allowedHosts() {
+  const listed = String(process.env.Q38_ALLOWED_HOSTS || "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  if (listed.length) return [...LOOPBACK_NAMES, ...listed];
+  const bind = String(process.env.HOST || "127.0.0.1").trim();
+  return /^(127\.|localhost$|::1$|\[::1\]$)/.test(bind) ? LOOPBACK_NAMES : null;
+}
+
+/**
+ * Why a request is refused, or "". Requests that change something must come
+ * from the workbench's own page: a browser marks any other page's request
+ * (Sec-Fetch-Site, Origin), even a no-cors POST that skips the preflight.
+ * Clients that are not browsers send neither and are let through; the host
+ * check above is what keeps other machines out.
+ */
+export function refusal(req) {
+  const hostHeader = String(req.headers.host || "");
+  const allowed = allowedHosts();
+  if (allowed) {
+    let name = "";
+    try {
+      name = new URL(`http://${hostHeader}`).hostname.toLowerCase();
+    } catch {
+      name = "";
+    }
+    if (!allowed.includes(name)) return `this workbench does not answer to "${hostHeader}" (set Q38_ALLOWED_HOSTS to allow it)`;
+  }
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method || "GET")) return "";
+  const site = req.headers["sec-fetch-site"];
+  if (site && site !== "same-origin" && site !== "none") return "requests from other sites are refused";
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    let ok = false;
+    try {
+      ok = new URL(origin).host.toLowerCase() === hostHeader.toLowerCase();
+    } catch {
+      ok = false;
+    }
+    if (!ok) return "requests from other sites are refused";
+  }
+  return "";
+}
+
+/** Whether the user turned Setup → Python on, as the saved settings say. */
+function pythonTurnedOn() {
+  try {
+    const env = JSON.parse(fs.readFileSync(path.join(uiRoot(stateRoot()), "settings.json"), "utf8"));
+    return env?.data?.pythonRun === true;
+  } catch {
+    return false;
+  }
 }
 
 function isTextFile(filePath) {
@@ -1281,6 +1356,10 @@ async function readJsonBody(req) {
 }
 
 export function createApi() {
+  const python = createPythonRunner({
+    envDir: () => (process.env.Q38_PYTHON_ENV ? path.resolve(process.env.Q38_PYTHON_ENV) : path.join(stateRoot(), "python-env")),
+    workspaceRoot,
+  });
   return async function q38Api(req, res, next) {
     const host = req.headers.host || "localhost";
     let url;
@@ -1290,6 +1369,11 @@ export function createApi() {
       return next();
     }
     if (!url.pathname.startsWith("/api")) return next();
+    const refused = refusal(req);
+    if (refused) {
+      sendJson(res, 403, { ok: false, error: refused });
+      return;
+    }
 
     try {
       if (url.pathname === "/api/status" && req.method === "GET") {
@@ -1331,9 +1415,15 @@ export function createApi() {
       if (url.pathname === "/api/workspace/file" && req.method === "GET") {
         const rel = url.searchParams.get("path") || "";
         const root = workspaceRoot();
-        const full = safeJoin(root, rel);
+        let full = safeJoin(root, rel);
         if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
           sendJson(res, 404, { error: "not found" });
+          return;
+        }
+        try {
+          full = realUnder(root, full);
+        } catch {
+          sendJson(res, 403, { error: "that file is a link to somewhere outside the workspace" });
           return;
         }
         if (!isTextFile(full)) {
@@ -1387,6 +1477,33 @@ export function createApi() {
         const unique = uniqueName(root, name);
         writeDurable(path.join(root, unique.name), payload.content);
         sendJson(res, 200, { path: unique.name, size: bytes, renamed: unique.renamed });
+        return;
+      }
+
+      /* python_run: the sandbox status, and one run (server/python-run.mjs) */
+      if (url.pathname === "/api/python/status" && req.method === "GET") {
+        sendJson(res, 200, await python.status());
+        return;
+      }
+      if (url.pathname === "/api/python/run" && req.method === "POST") {
+        /* the switch is the user's: the server checks it, not only the page */
+        if (!pythonTurnedOn()) {
+          sendJson(res, 200, { ok: false, error: "running Python is turned off in Setup → Python" });
+          return;
+        }
+        let payload;
+        try {
+          payload = JSON.parse((await readBodyCapped(req, 300_000)).toString("utf8") || "{}");
+        } catch (err) {
+          sendJson(res, err?.statusCode || 400, { ok: false, error: err?.statusCode === 413 ? "the request is too large" : "the body is not JSON" });
+          return;
+        }
+        /* the Stop button closes the request: the run is killed with it */
+        const ctrl = new AbortController();
+        res.on("close", () => {
+          if (!res.writableFinished) ctrl.abort();
+        });
+        sendJson(res, 200, await python.run(payload && typeof payload === "object" ? payload : {}, ctrl.signal));
         return;
       }
 

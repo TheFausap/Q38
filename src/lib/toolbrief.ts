@@ -26,6 +26,7 @@ const PURPOSE: Record<string, string> = {
   github_tree: "list a GitHub repository's files",
   github_read: "read a file from a GitHub repository, a slice of lines at a time",
   workspace_read: "read back, or list, the files you wrote into the workspace",
+  python_run: "run Python (numpy, scipy, sympy, matplotlib, torch) in a sandbox and read its output",
   workspace_write: "write a text file into the user's workspace (under model/)",
 };
 
@@ -49,6 +50,7 @@ export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits):
   if (has("web_search") || has("web_fetch")) can.push("you DO have internet access through web_search and web_fetch");
   if (has("github_read")) can.push("you CAN read GitHub repositories — public and the user's private ones — through github_tree and github_read");
   if (has("workspace_write")) can.push("you CAN write files into the user's workspace through workspace_write");
+  if (has("python_run")) can.push("you CAN run Python and see its output through python_run");
   if (has("doc_add")) can.push("you CAN download and read PDFs and papers through doc_add, then doc_search and doc_read");
   if (can.length) {
     lines.push(
@@ -79,6 +81,13 @@ export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits):
           : "To change a file you wrote earlier, write it again with mode overwrite. ") +
         "Put a file's text straight into the call instead of drafting it in your thinking, and never say a file " +
         "was written before the call has come back.",
+    );
+  }
+  if (has("python_run")) {
+    lines.push(
+      "Run code instead of guessing what it prints: compute numbers and thresholds with python_run rather than in your " +
+        "head, and run a script you wrote before telling the user it works. Report what the run printed, not what you " +
+        "expected it to print; if it failed, fix it and run it again.",
     );
   }
   const budget = limits ? limitsText(names, limits) : "";
