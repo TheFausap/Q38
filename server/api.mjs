@@ -11,7 +11,7 @@ import { currentIndex, publicIndex, readSkill, searchSkills } from "./skills.mjs
 import { writeDurable, writeJsonDurable } from "./durable.mjs";
 import { loadAll, saveDocs } from "./store.mjs";
 import { githubRead, githubSave, githubSearch, githubStatus, githubTree } from "./github.mjs";
-import { workspaceWrite, WS_WRITE_MAX_BYTES } from "./workspace-write.mjs";
+import { workspaceRead, workspaceWrite, WS_WRITE_MAX_BYTES } from "./workspace-write.mjs";
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -1387,6 +1387,12 @@ export function createApi() {
         const unique = uniqueName(root, name);
         writeDurable(path.join(root, unique.name), payload.content);
         sendJson(res, 200, { path: unique.name, size: bytes, renamed: unique.renamed });
+        return;
+      }
+
+      /* the model reading its own files back — the same folder, nothing else */
+      if (url.pathname === "/api/workspace/read" && req.method === "GET") {
+        sendJson(res, 200, workspaceRead({ path: url.searchParams.get("path"), start: url.searchParams.get("start") }, workspaceRoot()));
         return;
       }
 

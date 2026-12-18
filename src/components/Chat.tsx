@@ -1,6 +1,6 @@
 import { useMemo, useState, useEffect, useRef } from "react";
 import { formatPct, formatTokens, compactionNetSavings, type ContextUsage } from "../lib/context";
-import { familyLabel, modeById, reasonTag } from "../lib/modes";
+import { familyLabel, modeById, reasonTag, type TagSet } from "../lib/modes";
 import { isBusyPhase } from "../lib/pacing";
 import { JobConsole, type PacingView } from "./Punchcard";
 import { fenceState } from "../lib/summarize";
@@ -15,6 +15,7 @@ import { activeWebText } from "../lib/web";
 export function Chat({
   session,
   family,
+  tags,
   streamingId,
   attachments,
   onDetach,
@@ -53,6 +54,8 @@ export function Chat({
 }: {
   session: Session;
   family: ModeFamily;
+  /** constructs the loaded model knows, null when unknown */
+  tags: TagSet;
   streamingId: string | null;
   attachments: Attachment[];
   onDetach: (path: string) => void;
@@ -104,7 +107,7 @@ export function Chat({
     return out;
   };
   const mode = modeById(session.modeId);
-  const tag = reasonTag(family, session.modeId);
+  const tag = reasonTag(family, session.modeId, tags);
 
   const compactions = useMemo(() => session.compactions ?? [], [session.compactions]);
   const active = compactions.length ? compactions[compactions.length - 1] : undefined;
@@ -137,7 +140,7 @@ export function Chat({
       <div className="stage-head">
         <div>
           <div className="stage-mode">
-            {tag} · {familyLabel(family)}
+            {tag || "no tag"} · {familyLabel(family)}
           </div>
           <div className="muted tiny">{mode.bestFor}</div>
         </div>
@@ -337,7 +340,7 @@ export function Chat({
             onAddImages(files);
           }}
           value={draft}
-          placeholder={`${tag} ${mode.example}`}
+          placeholder={`${tag} ${mode.example}`.trim()}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -466,8 +469,15 @@ function Empty({
       <div className="mono-mark">Q38</div>
       <h1>Prime the cortex.</h1>
       <p>
-        Pin files from the workspace, pick a Turbo Brilliance construct, then write the brief. The
-        tag <code>{tag}</code> is injected at the head of each turn. Long sessions fold themselves
+        Pin files from the workspace, pick a Turbo Brilliance construct, then write the brief.{" "}
+        {tag ? (
+          <>
+            The tag <code>{tag}</code> is injected at the head of each turn.
+          </>
+        ) : (
+          <>The loaded model does not have this construct, so no tag is sent.</>
+        )}{" "}
+        Long sessions fold themselves
         into a handoff brief before the window runs out, and a reply cut off by max_tokens can be
         resumed with <em>continue</em>.
       </p>
@@ -654,7 +664,7 @@ function Think({ text, live }: { text: string; live: boolean }) {
 
 /** Worth showing: more than one round, or a round that went oddly. */
 function showTrace(trace: RoundTrace[]): boolean {
-  return trace.length > 1 || trace.some((r) => r.via || r.note || r.reason === "length" || (!r.text && !r.calls.length));
+  return trace.length > 1 || trace.some((r) => r.via || r.note || r.cut || r.reason === "length" || (!r.text && !r.calls.length));
   /* (an empty round is exactly what someone debugging a stalled turn needs to see) */
 }
 
@@ -683,6 +693,7 @@ function TurnTrace({ trace }: { trace: RoundTrace[] }) {
               {` · ${kchars(r.text)} text · ${kchars(r.thinking)} thinking`}
               {r.generated != null ? ` · ${r.generated} tok generated` : ""}
               {r.prompt != null ? ` of a ${r.prompt}-tok prompt` : ""}
+              {r.cut ? <span className="hot"> · thinking cut short by the server (max_tokens)</span> : null}
               {!r.text && !r.calls.length ? " · said nothing" : ""}
               {r.note ? <em> — {r.note}</em> : null}
             </li>

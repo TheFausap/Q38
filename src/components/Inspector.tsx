@@ -6,7 +6,17 @@ import {
   formatTokens,
   type ContextUsage,
 } from "../lib/context";
-import { GROUPS, familyLabel, modeById, MODES, reasonTag } from "../lib/modes";
+import {
+  GROUPS,
+  familyLabel,
+  modeById,
+  modeSupported,
+  MODES,
+  reasonTag,
+  tagsFromProps,
+  turboVersion,
+  xhighSupported,
+} from "../lib/modes";
 import { formatClock, formatRate, type JobTick, type PaceStats } from "../lib/pacing";
 import type { ArchiveRef, Compaction, ModeFamily, Sampling, ServerStatus, Settings } from "../lib/types";
 import { SKILL_INLINE_LIMIT, type SkillIndex } from "../lib/skills";
@@ -120,18 +130,23 @@ export function Inspector({
   const templateLacksTools = template.length > 0 && !/\btools\b/.test(template);
   const [q, setQ] = useState("");
   const mode = modeById(modeId);
-  const tag = reasonTag(family, modeId);
+  const tags = tagsFromProps(status?.props);
+  const version = turboVersion(tags);
+  const tag = reasonTag(family, modeId, tags);
+  const canXhigh = xhighSupported(mode, tags);
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
-    if (!s) return MODES;
-    return MODES.filter(
+    /* the selected construct stays listed even when this model lacks it */
+    const offered = MODES.filter((m) => m.id === modeId || modeSupported(m, tags));
+    if (!s) return offered;
+    return offered.filter(
       (m) =>
         m.id.includes(s) ||
         m.name.toLowerCase().includes(s) ||
         m.blurb.toLowerCase().includes(s) ||
         m.bestFor.toLowerCase().includes(s),
     );
-  }, [q]);
+  }, [q, tags, modeId]);
 
   const set = <K extends keyof Sampling>(key: K, value: Sampling[K]) =>
     onSampling({ ...sampling, [key]: value });
@@ -165,9 +180,9 @@ export function Inspector({
                 type="button"
                 className={family === f ? "pill on" : "pill"}
                 onClick={() => onFamily(f)}
-                disabled={f === "xhigh" && !mode.xhigh && mode.id !== "help"}
+                disabled={f === "xhigh" && !canXhigh}
                 title={
-                  f === "xhigh" && !mode.xhigh && mode.id !== "help"
+                  f === "xhigh" && !canXhigh
                     ? "No xhigh variant for this construct"
                     : familyLabel(f)
                 }
@@ -177,7 +192,7 @@ export function Inspector({
             ))}
           </div>
           <div className="tag-preview">
-            <code>{tag}</code>
+            <code>{tag || "no tag"}</code>
             <label className="tiny-check">
               <input
                 type="checkbox"
@@ -191,6 +206,18 @@ export function Inspector({
             <strong>{mode.id}</strong> — {mode.name}
           </p>
           <p className="muted">{mode.blurb}</p>
+          {!tag && (
+            <p className="hint tiny warn-text">
+              The loaded model has no <code>{mode.id}</code> construct, so turns go out without a tag.
+              Pick another one.
+            </p>
+          )}
+          {mode.group === "agi" && tag && (
+            <p className="hint tiny">
+              Adds roughly 6–8k prompt tokens that the context meter does not count. Use a new chat
+              for each one, and a high quant.
+            </p>
+          )}
           <p className="best">
             <span>Use when</span> {mode.bestFor}
           </p>
@@ -218,7 +245,7 @@ export function Inspector({
                   >
                     <span className="mode-id">
                       {m.id}
-                      {m.xhigh ? <i>x</i> : null}
+                      {xhighSupported(m, tags) ? <i>x</i> : null}
                     </span>
                     <span className="mode-blurb">{m.blurb}</span>
                   </button>
@@ -771,8 +798,8 @@ export function Inspector({
       {tab === "server" && (
         <div className="rail-scroll">
           <p className="hint">
-            Jumbo Fusion NEO <strong>MTP</strong> quant: MTP heads built in. Pair with
-            llama-server <code>--spec-type draft-mtp</code>.
+            With llama-server and a NEO <strong>MTP</strong> quant, add{" "}
+            <code>--spec-type draft-mtp</code> to use the built-in draft heads.
           </p>
           <dl className="kv">
             <dt>upstream</dt>
@@ -783,6 +810,8 @@ export function Inspector({
             <dd>{status?.ok ? "ok" : status?.error || "offline"}</dd>
             <dt>model</dt>
             <dd>{status?.models[0]?.id?.split(/[/\\]/).pop() || "—"}</dd>
+            <dt>turbo brilliance</dt>
+            <dd>{version ?? "not detected"}</dd>
             <dt>workspace</dt>
             <dd className="break">{status?.workspace ?? "—"}</dd>
             <dt>tools</dt>

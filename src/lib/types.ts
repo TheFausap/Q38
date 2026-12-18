@@ -76,6 +76,8 @@ export type RoundTrace = {
   /** llama-server's own counts for the round, when it sent them */
   prompt?: number;
   generated?: number;
+  /** the server ended the thinking early to leave room for the answer */
+  cut?: boolean;
   note?: string;
 };
 
@@ -143,6 +145,7 @@ export type ModeGroup =
   | "engineers"
   | "characters"
   | "supers"
+  | "agi"
   | "native";
 
 export type ModeDef = {
@@ -150,7 +153,8 @@ export type ModeDef = {
   name: string;
   blurb: string;
   group: ModeGroup;
-  xhigh?: boolean;
+  /** has an `x…` variant; "v2" when only Turbo Brilliance V2.0 templates carry it */
+  xhigh?: boolean | "v2";
   bestFor: string;
   example: string;
 };
@@ -246,6 +250,8 @@ export type Settings = {
   pagingFactor: number;
   /** let the model ask for a chunk off the disk mid-reply (the recall tool) */
   recallTool: boolean;
+  /** multiplies the tool rounds, searches and reads one reply may use: 1, 2 or 4 */
+  toolBudget: number;
   /** let the model search the web and read pages while it answers */
   webSearch: boolean;
   /** which search provider to use; "auto" picks from what is configured */
@@ -326,7 +332,18 @@ export const DEFAULT_SAMPLING: Sampling = {
   inject_mode_tag: true,
 };
 
-export const DEFAULT_SYSTEM = `You are Q38, a coding workbench running DavidAU's Qwen3.8-27B Jumbo Fusion IQ 747-900 Turbo-Brilliance (NEO MTP) via llama-server. Prefer complete, production-ready code over sketches. Match the user's stack and surrounding files. Fence every code block with a language tag. When editing an existing file, return the full file or a focused unified diff — never omit the middle with comments like "// ... rest of file". Keep prose tight; be thorough in code. If you are resumed mid-answer, continue exactly where you stopped instead of restarting.`;
+export const DEFAULT_SYSTEM = `You are Q38, a coding workbench running a DavidAU Turbo-Brilliance model on a local server. Prefer complete, production-ready code over sketches. Match the user's stack and surrounding files. Fence every code block with a language tag. When editing an existing file, return the full file or a focused unified diff — never omit the middle with comments like "// ... rest of file". Keep prose tight; be thorough in code. If you are resumed mid-answer, continue exactly where you stopped instead of restarting.`;
+
+/**
+ * Earlier defaults named one model, and saved settings still hold them. Only that
+ * opening sentence is replaced; the rest of the prompt, edits included, is kept.
+ */
+export function currentSystemPrompt(saved: string): string {
+  return saved.replace(
+    /^You are Q38, a coding workbench running DavidAU's Qwen3\.8-27B [^.]* via llama-server\./,
+    "You are Q38, a coding workbench running a DavidAU Turbo-Brilliance model on a local server.",
+  );
+}
 
 export const DEFAULT_SETTINGS: Settings = {
   llamaUrl: "http://127.0.0.1:8080",
@@ -346,6 +363,7 @@ export const DEFAULT_SETTINGS: Settings = {
   coldStartSeconds: 120,
   pagingFactor: 0.45,
   recallTool: true,
+  toolBudget: 1,
   webSearch: true,
   webProvider: "auto",
   searxUrl: "",
