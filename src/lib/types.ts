@@ -1,3 +1,4 @@
+import type { RunRecord } from "./python";
 export type Role = "user" | "assistant" | "system";
 
 export type Attachment = {
@@ -96,6 +97,8 @@ export type ChatMessage = {
   docsUsed?: string[];
   /** each round of the reply: how it ended, what it called, how much it said */
   trace?: RoundTrace[];
+  /** Python the model ran for this reply */
+  runs?: RunRecord[];
   /** the pages this reply actually looked at, for the reader's benefit */
   sources?: { title: string; url: string }[];
   reasoning?: string;
@@ -270,6 +273,8 @@ export type Settings = {
   githubChars: number;
   /** let the model write text files into ./workspace/model (workspace_write) */
   workspaceWrite: boolean;
+  /** let the model run Python in the sandbox (python_run) */
+  pythonRun: boolean;
   /** let the model look up skills (procedure manuals) from the skills folder */
   skills: boolean;
   /** characters of one skill file that may enter the prompt */
@@ -373,6 +378,7 @@ export const DEFAULT_SETTINGS: Settings = {
   github: true,
   githubChars: 12000,
   workspaceWrite: true,
+  pythonRun: false,
   skills: true,
   skillChars: 24000,
   library: true,

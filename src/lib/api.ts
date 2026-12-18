@@ -13,6 +13,7 @@ import type { WebPageOutcome, WebSearchOutcome } from "./web";
 import type { SkillIndex, SkillReadOutcome, SkillSearchOutcome } from "./skills";
 import type { AddOutcome, LibraryJob, LibraryList, ReadOutcome, SearchOutcome } from "./library";
 import type { WorkspaceReadOutcome, WorkspaceWriteOutcome } from "./workspace";
+import type { PythonRunOutcome, PythonStatus } from "./python";
 import { ensureImageData, imageDataUrl } from "./images";
 
 export type StreamHandlers = {
@@ -772,6 +773,40 @@ export async function workspaceWriteCall(body: {
     }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Whether the Python sandbox is there, and what it has. */
+export async function pythonStatusCheck(): Promise<PythonStatus> {
+  if (proxyDead) return { available: false, reason: "running Python needs npm start or the Docker setup" };
+  try {
+    const res = await fetch("/api/python/status", { cache: "no-store" });
+    return (await res.json()) as PythonStatus;
+  } catch (err) {
+    return { available: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** The model's python_run; never throws. Aborting the signal kills the run. */
+export async function pythonRunCall(
+  body: { path?: string; code?: string; args?: string[]; timeout?: number },
+  signal?: AbortSignal,
+): Promise<PythonRunOutcome> {
+  try {
+    const res = await fetch("/api/python/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const text = await res.text();
+    try {
+      return JSON.parse(text) as PythonRunOutcome;
+    } catch {
+      return { ok: false, error: `the workbench answered ${res.status} with something that is not JSON` };
+    }
+  } catch (err) {
+    return { ok: false, error: signal?.aborted ? "stopped" : err instanceof Error ? err.message : String(err) };
   }
 }
 

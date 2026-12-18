@@ -12,6 +12,7 @@ import { writeDurable, writeJsonDurable } from "./durable.mjs";
 import { loadAll, saveDocs } from "./store.mjs";
 import { githubRead, githubSave, githubSearch, githubStatus, githubTree } from "./github.mjs";
 import { workspaceRead, workspaceWrite, WS_WRITE_MAX_BYTES } from "./workspace-write.mjs";
+import { createPythonRunner } from "./python-run.mjs";
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -1281,6 +1282,10 @@ async function readJsonBody(req) {
 }
 
 export function createApi() {
+  const python = createPythonRunner({
+    envDir: () => (process.env.Q38_PYTHON_ENV ? path.resolve(process.env.Q38_PYTHON_ENV) : path.join(stateRoot(), "python-env")),
+    workspaceRoot,
+  });
   return async function q38Api(req, res, next) {
     const host = req.headers.host || "localhost";
     let url;
@@ -1387,6 +1392,28 @@ export function createApi() {
         const unique = uniqueName(root, name);
         writeDurable(path.join(root, unique.name), payload.content);
         sendJson(res, 200, { path: unique.name, size: bytes, renamed: unique.renamed });
+        return;
+      }
+
+      /* python_run: the sandbox status, and one run (server/python-run.mjs) */
+      if (url.pathname === "/api/python/status" && req.method === "GET") {
+        sendJson(res, 200, await python.status());
+        return;
+      }
+      if (url.pathname === "/api/python/run" && req.method === "POST") {
+        let payload;
+        try {
+          payload = JSON.parse((await readBodyCapped(req, 300_000)).toString("utf8") || "{}");
+        } catch (err) {
+          sendJson(res, err?.statusCode || 400, { ok: false, error: err?.statusCode === 413 ? "the request is too large" : "the body is not JSON" });
+          return;
+        }
+        /* the Stop button closes the request: the run is killed with it */
+        const ctrl = new AbortController();
+        res.on("close", () => {
+          if (!res.writableFinished) ctrl.abort();
+        });
+        sendJson(res, 200, await python.run(payload && typeof payload === "object" ? payload : {}, ctrl.signal));
         return;
       }
 

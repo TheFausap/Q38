@@ -77,6 +77,7 @@ const SEARCH_PORT = 8176;
 /* ---------------------------------------------------- stub llama-server */
 const calls = [];
 const workspaceWrites = [];
+const pythonRuns = [];
 /** asks already answered, keyed `<tool>::<the user message that asked>` */
 const answered = new Set();
 const stub = http.createServer((req, res) => {
@@ -228,6 +229,17 @@ const stub = http.createServer((req, res) => {
       res.end();
       return;
     }
+    /* RUNPLEASE: a snippet, then a script that fails, then the answer */
+    if (/RUNPLEASE/.test(newestText) && offered("python_run")) {
+      if (!said.includes("### Ran a snippet")) {
+        emit("python_run", JSON.stringify({ code: "print(17 * 23)" }));
+        return;
+      }
+      if (!said.includes("### Ran broken.py")) {
+        emit("python_run", JSON.stringify({ path: "broken.py", args: ["--fast"] }));
+        return;
+      }
+    }
     /* PLANPLEASE: the thinking ends on "Let me write." and the turn just stops */
     if (/PLANPLEASE|NOCALLPLEASE/.test(newestText)) {
       const plan = /PLANPLEASE/.test(newestText);
@@ -378,6 +390,18 @@ const patched = (input, init) => {
   if (url.startsWith("/api/workspace/read")) {
     return new Response(JSON.stringify({ ok: true, path: "model/src/a.py", content: "print(1)", start: 1, end: 1, total: 1 }), { status: 200, headers: { "Content-Type": "application/json" } });
   }
+  /* the sandbox is answered here: the real one is tested in python-run-routes.mjs */
+  if (url.startsWith("/api/python/status")) {
+    return new Response(JSON.stringify({ available: true, backend: "bwrap", python: "Python 3.12", packages: ["numpy"] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  if (url.startsWith("/api/python/run")) {
+    const asked = JSON.parse(init.body);
+    pythonRuns.push(asked);
+    const out = asked.path === "broken.py"
+      ? { ok: true, exit: 1, ms: 80, stdout: "", stderr: "Traceback (most recent call last):\nValueError: operands could not be broadcast together", files: [] }
+      : { ok: true, exit: 0, ms: 120, stdout: "391\n", stderr: "", files: [{ path: "plot.png", bytes: 2048, created: true }] };
+    return new Response(JSON.stringify(out), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
   if (memoryBroken && url.startsWith("/api/memory/")) {
     return Promise.resolve(
       new Response(JSON.stringify({ ok: false, error: "the disk is not answering" }), {
@@ -430,6 +454,7 @@ window.localStorage.setItem(
     searxUrl: `http://127.0.0.1:${SEARCH_PORT}`,
     webResults: 5,
     webPageChars: 4000,
+    pythonRun: true,
   }),
 );
 window.localStorage.setItem("q38.sampling.v1", JSON.stringify({ max_tokens: 64 }));
@@ -903,6 +928,20 @@ try {
   check(calls.length - beforeNoCall === 2 && workspaceWrites.length === 0, "no call was meant: one short round, nothing written");
   check(noCallReply.content === "The sum is 4.", `and the reply is left as it was (${JSON.stringify(noCallReply.content)})`);
   check(!/no-tool-call/.test(allText()), "the marker never shows");
+
+  /* python_run: a snippet and a script, their output back to the model and on screen */
+  const beforeRun = calls.length;
+  await ask("compute it RUNPLEASE");
+  const runCalls = calls.slice(beforeRun);
+  check(runCalls[0].tools?.some((t) => t.function?.name === "python_run"), "python_run is offered when the sandbox is there");
+  check(/you CAN run Python/.test(JSON.stringify(runCalls[0].messages)), "and the briefing says so");
+  check(pythonRuns.length === 2 && pythonRuns[0].code === "print(17 * 23)" && pythonRuns[1].path === "broken.py" && pythonRuns[1].args?.[0] === "--fast", "a snippet and a script are run as asked");
+  const ranText = JSON.stringify(runCalls[runCalls.length - 1].messages);
+  check(/Ran a snippet · exit 0[\s\S]*391[\s\S]*plot\.png/.test(ranText), "the model reads the output and the files written");
+  check(/Ran broken\.py · exit 1[\s\S]*broadcast together/.test(ranText), "and the traceback of a failed run");
+  const runReply = stored().messages[stored().messages.length - 1];
+  check(runReply.runs?.length === 2 && runReply.runs[0].code === "print(17 * 23)", "the reply keeps both runs");
+  check(window.document.querySelectorAll(".py-run").length >= 2 && /ran broken\.py · exit 1/.test(allText()), "and shows them folded under the reply");
 
   /* --- 12. unarchive brings everything back --------------------------- */
   const unarchive = byText(/unarchive/);

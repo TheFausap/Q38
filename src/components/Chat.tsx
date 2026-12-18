@@ -10,6 +10,7 @@ import { ACCEPTED_IMAGE_TYPES, imageSrc, imageTokens } from "../lib/images";
 import { MarkdownView } from "./MarkdownView";
 import { stripToolMarkup } from "../lib/textcalls";
 import type { RoundTrace } from "../lib/types";
+import type { RunRecord } from "../lib/python";
 import { activeWebText } from "../lib/web";
 
 export function Chat({
@@ -595,6 +596,9 @@ function MessageView({
         <Think text={peeled.reasoning} live={live && !peeled.content} />
       ) : null}
       {peeled.content ? <MarkdownView text={peeled.content} /> : live ? <span className="caret" /> : null}
+      {message.runs?.map((r, i) => (
+        <PythonRun key={i} run={r} />
+      ))}
       {message.sources && message.sources.length > 0 && (
         <div className="web-sources">
           <span className="web-sources-head">read this turn</span>
@@ -638,6 +642,25 @@ function MessageView({
         </div>
       )}
     </article>
+  );
+}
+
+/** One python_run, folded: what ran, how it ended, and what the model was shown. */
+function PythonRun({ run }: { run: RunRecord }) {
+  const failed = run.exit !== 0 || run.timedOut;
+  return (
+    <details className="py-run">
+      <summary>
+        <span className={failed ? "hot" : ""}>
+          ran {run.label}
+          {run.exit !== undefined ? ` · exit ${run.exit}` : " · did not run"}
+          {run.ms !== undefined ? ` · ${(run.ms / 1000).toFixed(1)} s` : ""}
+          {run.timedOut ? " · time limit" : ""}
+        </span>
+      </summary>
+      {run.code ? <pre className="py-code">{run.code}</pre> : null}
+      <pre className="py-out">{run.output}</pre>
+    </details>
   );
 }
 

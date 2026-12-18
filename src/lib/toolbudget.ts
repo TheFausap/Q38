@@ -4,6 +4,7 @@ import { GH_MAX_READS_PER_TURN, GH_MAX_SEARCHES_PER_TURN, GH_MAX_TREES_PER_TURN 
 import { SKILL_MAX_LOADS_PER_TURN, SKILL_MAX_SEARCHES_PER_TURN } from "./skills.ts";
 import type { ChatMessage, Timings } from "./types.ts";
 import { MAX_TOOL_HOPS, WEB_MAX_FETCHES_PER_TURN, WEB_MAX_SEARCHES_PER_TURN } from "./web.ts";
+import { PY_MAX_RUNS_PER_TURN } from "./python.ts";
 import { WS_MAX_READS_PER_TURN, WS_MAX_WRITES_PER_TURN } from "./workspace.ts";
 
 /**
@@ -40,6 +41,7 @@ export function toolLimits(setting: unknown): ToolLimits {
       github_tree: GH_MAX_TREES_PER_TURN * k,
       github_read: GH_MAX_READS_PER_TURN * k,
       workspace_read: WS_MAX_READS_PER_TURN * k,
+      python_run: PY_MAX_RUNS_PER_TURN * k,
       /* these change the disk, so they do not scale */
       doc_add: DOC_MAX_ADDS_PER_TURN,
       workspace_write: WS_MAX_WRITES_PER_TURN,
