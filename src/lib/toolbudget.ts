@@ -144,18 +144,53 @@ export function thinkingWasCut(thinking: string): boolean {
   return /I have thought about this long enough; time to give my answer\.\s*$/.test(thinking);
 }
 
+/** How far back from the end of the thinking a plan to call still counts. */
+const PLAN_TAIL = 1500;
+
 /**
- * A round whose thinking was cut, and that made no call: did it stop short of
- * one it had planned? Either it said nothing, or the thinking names a tool on
- * offer. Names without "_" are ordinary words ("recall"), so they do not count.
+ * The end of the thinking says a call comes next: a tool on offer by name, or
+ * "let me write", "both tool calls", "I'll save it"… Writing the answer is
+ * not a call, so "let me write the final answer" does not count. Names without
+ * "_" are ordinary words ("recall"), so they do not count either.
  */
-export function missedCall(thinking: string, reply: string, offered: string[]): boolean {
-  return thinkingWasCut(thinking) && (!reply.trim() || offered.some((n) => n.includes("_") && thinking.includes(n)));
+export function plansCall(thinking: string, offered: string[]): boolean {
+  const tail = thinking.slice(-PLAN_TAIL);
+  if (offered.some((n) => n.includes("_") && tail.includes(n))) return true;
+  const plan =
+    /\b(?:tool calls?|(?:let me|let's|I'll|I will|I'm going to|now I)\s+(?:now\s+)?(?:write|save|call|produce|create|append|read|make)|write it|save it)\b(.{0,40})/gi;
+  for (const m of tail.matchAll(plan)) {
+    if (!/^[\s\w-]{0,20}?\b(?:answer|reply|response|summary|prose)\b/i.test(m[1])) return true;
+  }
+  return false;
+}
+
+/**
+ * A round that made no call but stopped short of one: the server cut its
+ * thinking (and it said nothing, or was working towards a tool), or its
+ * thinking ended on a plan to call. Null when nothing looks missed.
+ */
+export function missedCall(thinking: string, reply: string, offered: string[]): "cut" | "planned" | null {
+  if (thinkingWasCut(thinking) && (!reply.trim() || offered.some((n) => n.includes("_") && thinking.includes(n)))) return "cut";
+  return plansCall(thinking, offered) ? "planned" : null;
+}
+
+/** What the model answers when no call was meant; the workbench removes it. */
+export const NO_CALL_MARKER = "[[no-tool-call]]";
+
+/** The marker out of a reply, with the space around it. */
+export function dropNoCallMarker(text: string): string {
+  return text.includes(NO_CALL_MARKER) ? text.split(NO_CALL_MARKER).join("").trim() : text;
 }
 
 /** Sent once after such a round, as a user turn the user does not see. */
-export const MISSED_CALL_NUDGE =
-  "[Workbench note, not from the user] The server cut your thinking short to leave room for the answer, and your last " +
-  "message made no tool call. Nothing you planned there has happened: no file was written or changed. If the request still " +
-  "needs a tool call, make it now, working from the draft in your thinking above rather than thinking it through again. " +
-  "If it needs none, say in one or two sentences what was not done, and correct anything you reported as done.";
+export function missedCallNudge(why: "cut" | "planned"): string {
+  return (
+    "[Workbench note, not from the user] " +
+    (why === "cut"
+      ? "The server cut your thinking short to leave room for the answer, and your last message made no tool call. "
+      : "Your thinking ended on a plan to call a tool, but your last message made no tool call. ") +
+    "Nothing you planned there has happened: no file was written or changed. If the request still needs a tool call, " +
+    "make it now, working from the draft in your thinking above rather than thinking it through again, and if you " +
+    `reported something as done that was not, correct it. If you did not mean to call a tool, reply with exactly ${NO_CALL_MARKER} and nothing else.`
+  );
+}

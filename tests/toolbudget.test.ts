@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { estimateTokens } from "../src/lib/context.ts";
 import { toolBriefing } from "../src/lib/toolbrief.ts";
 import { readText } from "../src/lib/workspace.ts";
-import { budgetScale, constructTokens, fitResult, missedCall, stopText, toolLimits, toolWindow, thinkingWasCut, windowUsed } from "../src/lib/toolbudget.ts";
+import { budgetScale, constructTokens, dropNoCallMarker, fitResult, missedCall, missedCallNudge, NO_CALL_MARKER, plansCall, stopText, toolLimits, toolWindow, thinkingWasCut, windowUsed } from "../src/lib/toolbudget.ts";
 
 const user = (content: string) => ({ id: "u", role: "user" as const, content });
 
@@ -60,10 +60,30 @@ const cutLine = "\n\nI have thought about this long enough; time to give my answ
 const ws = ["recall", "workspace_write"];
 assert.ok(thinkingWasCut(`draft${cutLine}`));
 assert.ok(!thinkingWasCut(`${cutLine} and then it went on`), "only where the thinking ends");
-assert.ok(missedCall(`then workspace_write it${cutLine}`, "files written", ws));
-assert.ok(missedCall(`hmm${cutLine}`, "  ", ws), "cut and silent");
-assert.ok(!missedCall(`as I recall${cutLine}`, "The answer is 4.", ws), "a plain answer is left alone");
-assert.ok(!missedCall("then workspace_write it", "files written", ws), "nothing was cut");
+assert.equal(missedCall(`then workspace_write it${cutLine}`, "files written", ws), "cut");
+assert.equal(missedCall(`hmm${cutLine}`, "  ", ws), "cut", "cut and silent");
+assert.equal(missedCall(`as I recall${cutLine}`, "The answer is 4.", ws), null, "a plain answer is left alone");
+assert.equal(missedCall("then workspace_write it", "files written", ws), "planned");
+
+/* the endings of real thinking that stopped short of the call */
+for (const t of [
+  "Phase-1 gate list, and the disclosure. That's honest and valuable.\n\nLet me write.\n",
+  "Let me write the final code.\n\nI'll now produce both tool calls in one block.\n\nWord on length: keep prose tight.",
+  "Let me write the full rev-5 script now. Keep line count reasonable.\n\nThen reply.\n",
+  "Good enough. Write it.\n",
+]) assert.ok(plansCall(t, ws), t);
+for (const t of [
+  "Everything checks out. Let me write the final answer.\n",
+  "Now I write the reply: concise, table-driven.",
+  "I'll write my response in two parts.",
+  "So the sum is 12. As I recall, that matches.",
+  `${"Let me write it. ".repeat(1)}${"filler ".repeat(400)}Done; answer now.`,
+]) assert.ok(!plansCall(t, ws), t);
+
+assert.match(missedCallNudge("planned"), new RegExp(NO_CALL_MARKER.replace(/[[\]]/g, "\\$&")));
+assert.match(missedCallNudge("cut"), /cut your thinking short/);
+assert.equal(dropNoCallMarker(`  ${NO_CALL_MARKER}\n`), "");
+assert.equal(dropNoCallMarker("plain text"), "plain text");
 assert.equal(four.caps.workspace_read, 4 * one.caps.workspace_read);
 
 const slice = readText({}, { ok: true, path: "model/a.md", content: "```js\n1\n```", start: 1, end: 3, total: 9 });

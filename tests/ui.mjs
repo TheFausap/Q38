@@ -228,6 +228,27 @@ const stub = http.createServer((req, res) => {
       res.end();
       return;
     }
+    /* PLANPLEASE: the thinking ends on "Let me write." and the turn just stops */
+    if (/PLANPLEASE|NOCALLPLEASE/.test(newestText)) {
+      const plan = /PLANPLEASE/.test(newestText);
+      chunk({ choices: [{ index: 0, delta: { reasoning_content: plan ? "Draft: print(3).\n\nLet me write.\n" : "The sum is 4. Let me write it out.\n" }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: { content: plan ? "Logging the closure, then building Phase 1." : "The sum is 4." }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], timings: { prompt_n: 900, predicted_n: 40 } });
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    }
+    if (/Workbench note/.test(newestText) && /NOCALLPLEASE/.test(said)) {
+      chunk({ choices: [{ index: 0, delta: { content: "[[no-tool-call]]" }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], timings: { prompt_n: 900, predicted_n: 5 } });
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    }
+    if (/Workbench note/.test(newestText) && /PLANPLEASE/.test(said) && !said.includes("### Created")) {
+      emit("workspace_write", JSON.stringify({ path: "src/c.py", content: "print(3)\n" }));
+      return;
+    }
     if (/Workbench note/.test(newestText) && !body.messages.some((m) => m.role === "tool")) {
       emit("workspace_read", '{"path":"src/a.py"}');
       return;
@@ -865,6 +886,23 @@ try {
   const cutReply = stored().messages[stored().messages.length - 1];
   check(cutReply.trace?.[0]?.cut === true && /cut short before it made a tool call/.test(JSON.stringify(cutReply.trace)), "the trace shows the cut and the nudge");
   check(!/Workbench note/.test(JSON.stringify(stored().messages)), "the nudge stays out of the transcript");
+
+  /* the thinking ends on "Let me write." and the turn stops: asked once, it writes */
+  const beforePlan = calls.length;
+  workspaceWrites.length = 0;
+  await ask("close it out PLANPLEASE");
+  const planCalls = calls.slice(beforePlan);
+  check(planCalls.length === 3 && workspaceWrites.length === 1 && workspaceWrites[0].path === "src/c.py", `a planned call that never came is made after one nudge (${planCalls.length} rounds)`);
+  check(/planned a tool call it did not make/.test(JSON.stringify(stored().messages[stored().messages.length - 1].trace)), "the trace says why it was asked");
+
+  /* a false alarm: the model answers with the marker, and nothing shows */
+  const beforeNoCall = calls.length;
+  workspaceWrites.length = 0;
+  await ask("add two and two NOCALLPLEASE");
+  const noCallReply = stored().messages[stored().messages.length - 1];
+  check(calls.length - beforeNoCall === 2 && workspaceWrites.length === 0, "no call was meant: one short round, nothing written");
+  check(noCallReply.content === "The sum is 4.", `and the reply is left as it was (${JSON.stringify(noCallReply.content)})`);
+  check(!/no-tool-call/.test(allText()), "the marker never shows");
 
   /* --- 12. unarchive brings everything back --------------------------- */
   const unarchive = byText(/unarchive/);

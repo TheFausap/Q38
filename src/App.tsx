@@ -77,8 +77,10 @@ import {
   budgetScale,
   fitResult,
   MIN_RESULT_ROOM,
-  MISSED_CALL_NUDGE,
+  dropNoCallMarker,
   missedCall,
+  missedCallNudge,
+  NO_CALL_MARKER,
   stopText,
   thinkingWasCut,
   toolLimits,
@@ -1754,8 +1756,10 @@ export function App() {
     /* After tool results the model starts a new reply rather than continuing
        its last one, so the two are separate paragraphs, not one sentence. */
     const afterTools = Boolean(args.trail?.length) && !args.continueFinal;
-    const settleWith = (fresh: string) =>
-      resuming
+    const settleWith = (raw: string) => {
+      /* the answer to a nudge when no call was meant: never shown */
+      const fresh = dropNoCallMarker(raw);
+      return resuming
         ? {
             body: afterTools
               ? fresh.trim()
@@ -1767,6 +1771,7 @@ export function App() {
               : stitchContinuation(start.reasoning, freshReasoning),
           }
         : { body: fresh, reasoning: freshReasoning };
+    };
     const settle = () => settleWith(freshBody);
 
     const attempt = async (continueFinal: "content" | "reasoning_content" | null, directive?: string) => {
@@ -2089,23 +2094,22 @@ export function App() {
     while (!args.ctrl.signal.aborted && hops < maxHops) {
       const called = asWireCalls(round.finish.calls ?? []);
       if (!called.length) {
-        /* The server cut its thinking and it answered without the call it was
-           working towards — often claiming the file is written. Give it its
-           own draft back and ask once for the call, or for a correction. */
+        /* It answered without the call it was working towards — its thinking
+           was cut by the server, or ended on "let me write" and the turn just
+           stopped — often claiming the file is written. Give it its own draft
+           back and ask once for the call, a correction, or the no-call marker. */
         const midText = round.finish.truncated && round.fresh.trim(); // auto-continue's job
-        if (
-          !nudged &&
-          !midText &&
-          missedCall(round.thought, round.fresh, toolNames(args.tools)) &&
-          roomLeft() >= MIN_RESULT_ROOM
-        ) {
+        const missed = nudged || midText ? null : missedCall(round.thought, round.fresh, toolNames(args.tools));
+        if (missed && roomLeft() >= MIN_RESULT_ROOM) {
           nudged = true;
           setWebNotice(
-            "The server cut the model's thinking short (a share of max_tokens is kept for the answer), and it made no tool call. Q38 asked it once to finish or correct itself.",
+            missed === "cut"
+              ? "The server cut the model's thinking short (a share of max_tokens is kept for the answer), and it made no tool call. Q38 asked it once to finish or correct itself."
+              : "The model's thinking ended on a plan to call a tool, but it made no call. Q38 asked it once to go on or correct itself.",
           );
           trail.push(
             { role: "assistant", content: round.fresh.trim(), reasoning_content: round.thought },
-            { role: "user", content: MISSED_CALL_NUDGE },
+            { role: "user", content: missedCallNudge(missed) },
           );
           round = await runRound({
             sessionId: args.sessionId,
@@ -2120,8 +2124,13 @@ export function App() {
             extraSystem: args.extraSystem,
             tools: args.tools,
             trail: [...trail],
-            note: "nudged: its thinking was cut short before it made a tool call",
+            note:
+              missed === "cut"
+                ? "nudged: its thinking was cut short before it made a tool call"
+                : "nudged: its thinking planned a tool call it did not make",
           });
+          /* no call was meant after all: nothing to tell the user */
+          if (round.fresh.includes(NO_CALL_MARKER) || (!round.fresh.trim() && !round.finish.calls?.length)) setWebNotice(null);
           continue;
         }
         /* Results came back and the model said nothing — it thought, then
