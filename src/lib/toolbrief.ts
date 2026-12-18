@@ -30,6 +30,31 @@ const PURPOSE: Record<string, string> = {
   workspace_write: "write a text file into the user's workspace (under model/)",
 };
 
+/**
+ * Skills worth opening before a kind of work, named in the briefing when they
+ * are installed. A model given skill_load and a catalogue rarely opens one on
+ * its own; told when, it does. Order: the most general first.
+ */
+const SKILL_WHEN: { skill: string; when: string }[] = [
+  { skill: "numerical-verification", when: "before numerical or mathematical work: a derivation you will rely on, a script that measures or simulates something, a claim that a quantity scales as A^k or n^k, or a pass/fail threshold" },
+  { skill: "sympy", when: "before symbolic algebra, calculus or solving equations exactly" },
+  { skill: "statistical-power", when: "before choosing how many trials, samples or seeds a test needs" },
+  { skill: "statistical-analysis", when: "before choosing or reporting a statistical test" },
+  { skill: "uncertainty-and-units", when: "before propagating errors or checking physical units" },
+];
+
+/** The briefing's line on when to load a skill, for the skills installed. */
+export function skillCues(installed: string[]): string {
+  const have = new Set(installed);
+  const cues = SKILL_WHEN.filter((c) => have.has(c.skill));
+  if (!cues.length) return "";
+  return [
+    "Load the matching skill with skill_load before you start, unless it is already loaded earlier in this conversation:",
+    ...cues.map((c) => `- ${c.skill}: ${c.when}`),
+    "Then follow it; say which skill you used.",
+  ].join("\n");
+}
+
 export function toolNames(tools: unknown[] | undefined): string[] {
   return (tools ?? [])
     .map((t) => (t as ToolDef)?.function?.name)
@@ -37,7 +62,7 @@ export function toolNames(tools: unknown[] | undefined): string[] {
 }
 
 /** The briefing for these tools, or "" when there are none. */
-export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits): string {
+export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits, skills: string[] = []): string {
   const names = toolNames(tools);
   if (!names.length) return "";
   const has = (n: string) => names.includes(n);
@@ -89,6 +114,10 @@ export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits):
         "head, and run a script you wrote before telling the user it works. Report what the run printed, not what you " +
         "expected it to print; if it failed, fix it and run it again.",
     );
+  }
+  if (has("skill_load")) {
+    const cues = skillCues(skills);
+    if (cues) lines.push("", cues);
   }
   const budget = limits ? limitsText(names, limits) : "";
   if (budget) lines.push("", budget);

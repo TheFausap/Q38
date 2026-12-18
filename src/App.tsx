@@ -2598,7 +2598,11 @@ export function App() {
     if (settings.library) offered.push(...libraryTools(libDocs ?? [], { ocr: Boolean(settings.ocrUrl.trim()) }));
     const tools: unknown[] | undefined = offered.length ? offered : undefined;
     /* and say so in words, first thing after the system prompt */
-    const briefing = toolBriefing(tools, toolLimits(settings.toolBudget));
+    const briefing = toolBriefing(
+      tools,
+      toolLimits(settings.toolBudget),
+      (skills?.skills ?? []).map((s) => s.name),
+    );
     if (briefing) systemExtra = [briefing, ...systemExtra];
     setLastTools(toolNames(tools));
 
