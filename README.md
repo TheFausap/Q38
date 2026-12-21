@@ -16,7 +16,7 @@ The UI is built around Turbo Brilliance — the reasoning constructs, matching i
 - **Disk memory**: older turns move to a chunk file off the window and stand in as one exact register line; a turn recalls what it needs, you can pull any chunk back by hand (`/recall 3`), and the model can ask for one itself
 - **Web search the model drives itself**: `web_search` / `web_fetch` tools, capped and sourced, keyless by default
 - **Skills**: procedure manuals (K-Dense's scientific-agent-skills) the model loads on demand
-- **Python, sandboxed**: the model runs its scripts and snippets (numpy, scipy, sympy, matplotlib, PyTorch on the CPU) with no network and only `workspace/model` writable, and reads the output instead of guessing it
+- **Python, sandboxed**: the model runs its scripts and snippets (numpy, scipy, sympy, matplotlib, PyTorch on the CPU, transformers) with no network and only `workspace/model` writable, and reads the output instead of guessing it
 - **Library**: PDFs and long documents read once, chunked by section, searched by keyword and meaning, optionally OCR'd
 - **Tools that actually run**: a briefing tells the model which tools it has, results go back as proper tool messages, and calls a fine-tune writes as text (or inside its thinking) are still executed — every multi-round turn carries a **turn trace**
 - **Context folding**: the fallback when the store is out of reach, one handoff brief instead of the old turns
@@ -367,7 +367,7 @@ could carry instructions planted for it, so Q38 never runs it outside a sandbox:
   is not there, `/tmp` is a 512 MB scratch space, and only `./workspace/model` is
   writable (at `/work`). systemd-run puts each run in its own scope: 4 GB of memory, no
   swap, 256 processes. Set it up once with `npm run python:setup`, which builds a venv in
-  Q38's state folder with numpy, scipy, sympy, matplotlib and the CPU build of PyTorch
+  Q38's state folder with numpy, scipy, sympy, matplotlib, transformers and the CPU build of PyTorch
   (about 1.2 GB; `-- --no-torch` leaves PyTorch out). It needs `bwrap` and a systemd
   user session.
 - **Docker:** the `python-runner` container (above).
@@ -381,6 +381,21 @@ next. Runs queue one at a time. The server runs nothing unless Setup → Python 
 the saved settings, whatever a request says. A turn may run Python 4 times on the normal tool budget.
 Files a run writes land in `./workspace/model`, where you may later run them yourself,
 outside the sandbox: read them first.
+
+**Hugging Face models.** With no network, `transformers` cannot download anything, and
+runs have `HF_HUB_OFFLINE=1` so they fail at once rather than wait on a timeout. Download
+the weights on the host into `./workspace/model`, then load them by path:
+
+```bash
+hf download gpt2 --local-dir workspace/model/hf/gpt2
+```
+
+```python
+AutoModelForCausalLM.from_pretrained("/work/hf/gpt2")
+```
+
+The 4 GB memory cap and the 512 MB file cap above apply, so keep to models of a few hundred
+million parameters.
 
 ## Listening
 

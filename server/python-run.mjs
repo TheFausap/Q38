@@ -42,7 +42,7 @@ export const GROWTH_MAX_FILES = Number(process.env.Q38_PYTHON_GROWTH_MAX_FILES) 
 /** How often a running run's folder is measured against those caps. */
 const WATCH_MS = 1000;
 /** What a status check reports as installed, when it can be imported. */
-const PACKAGES = ["numpy", "scipy", "sympy", "matplotlib", "torch"];
+const PACKAGES = ["numpy", "scipy", "sympy", "matplotlib", "torch", "transformers"];
 
 /** Paths as the model gives them: under model/, no links, an existing file. */
 function scriptPath(raw, base) {
@@ -258,6 +258,8 @@ function bwrapArgs(envDir, modelDir, cwd, argv) {
     "--setenv", "PYTHONUNBUFFERED", "1",
     "--setenv", "OMP_NUM_THREADS", "4",
     "--setenv", "LANG", "C.UTF-8",
+    /* no network: Hugging Face loads from local folders only, instead of waiting on a download that times out */
+    "--setenv", "HF_HUB_OFFLINE", "1",
     "--chdir", cwd,
     "/env/bin/python", "-s", ...argv,
   ];

@@ -55,8 +55,9 @@ export function pythonTools(seconds = 600) {
         name: "python_run",
         description:
           "Run Python in a sandbox and get back its output. Either run a script you wrote with workspace_write (path, " +
-          "relative to model/, run from its own folder) or a short snippet (code). numpy, scipy, sympy, matplotlib and " +
-          "torch (CPU) are installed. No network; only the model/ folder can be written, so save plots and results " +
+          "relative to model/, run from its own folder) or a short snippet (code). numpy, scipy, sympy, matplotlib, " +
+          "torch (CPU) and transformers are installed. No network, so transformers loads weights only from a folder " +
+          "under model/, never by hub name. Only the model/ folder can be written, so save plots and results " +
           `there. At most ${limit} and 4 GB per run. Use it to check a calculation, test a script before handing it ` +
           "over, or compute a number instead of working it out in your head. For a long computation, pass a timeout " +
           "and print progress, so a run stopped at the limit still shows how far it got.",

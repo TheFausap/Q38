@@ -26,7 +26,7 @@ const PURPOSE: Record<string, string> = {
   github_tree: "list a GitHub repository's files",
   github_read: "read a file from a GitHub repository, a slice of lines at a time",
   workspace_read: "read back, or list, the files you wrote into the workspace",
-  python_run: "run Python (numpy, scipy, sympy, matplotlib, torch) in a sandbox and read its output",
+  python_run: "run Python (numpy, scipy, sympy, matplotlib, torch, transformers) in a sandbox and read its output",
   workspace_write: "write a text file into the user's workspace (under model/)",
 };
 

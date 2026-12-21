@@ -10,7 +10,7 @@ FROM python:3.12-slim
 
 ARG WITH_TORCH=1
 RUN set -eux; \
-    pip install --no-cache-dir numpy scipy sympy matplotlib; \
+    pip install --no-cache-dir numpy scipy sympy matplotlib transformers; \
     if [ "$WITH_TORCH" = "1" ]; then \
       pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu; \
     fi

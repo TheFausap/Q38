@@ -53,7 +53,7 @@ BODY_CAP = 300_000
 FILE_MAX_BYTES = int(float(os.environ.get("RUNNER_FILE_MAX_MB", "512")) * 1024 * 1024)
 GROWTH_MAX_BYTES = int(float(os.environ.get("RUNNER_GROWTH_MAX_MB", "2048")) * 1024 * 1024)
 GROWTH_MAX_FILES = int(os.environ.get("RUNNER_GROWTH_MAX_FILES", "20000"))
-PACKAGES = ["numpy", "scipy", "sympy", "matplotlib", "torch"]
+PACKAGES = ["numpy", "scipy", "sympy", "matplotlib", "torch", "transformers"]
 MAX_DEPTH = 8
 IS_ROOT = os.getuid() == 0
 IS_ROOT_AT_START = IS_ROOT  # the sweep process is told whether the server was root
@@ -252,6 +252,8 @@ def run(req, conn=None):
         "PYTHONUNBUFFERED": "1",
         "OMP_NUM_THREADS": "4",
         "LANG": "C.UTF-8",
+        # no network: Hugging Face loads from local folders only, instead of waiting on a download that times out
+        "HF_HUB_OFFLINE": "1",
     }
     before = snapshot()
     free_before = disk_free()

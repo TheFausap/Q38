@@ -43,6 +43,8 @@ fs.symlinkSync(path.join(OUTSIDE, "secret.txt"), path.join(MODEL, "sub", "evil.p
 async function attack(run, label, { home, apiPort }) {
   let r = await run({ code: "print(6 * 7)" });
   check(r.ok && r.exit === 0 && r.stdout.trim() === "42", `${label}: a snippet runs and its output comes back`);
+  r = await run({ code: "import os; print(os.environ.get('HF_HUB_OFFLINE'))" });
+  check(r.ok && r.stdout.trim() === "1", `${label}: Hugging Face is told it is offline`);
   r = await run({ path: "sub/args.py", args: ["a", "b c"] });
   check(r.ok && r.exit === 0 && /args \['a', 'b c'\] cwd \/work\/sub/.test(r.stdout), `${label}: a script runs from its own folder with its arguments`);
   check(r.files.some((f) => f.path === "sub/made.txt" && f.created) && fs.readFileSync(path.join(MODEL, "sub", "made.txt"), "utf8") === "made", `${label}: the file it wrote is in model/ and reported`);
@@ -240,6 +242,8 @@ try {
   const run = (body) => viaSocket.run(body);
   let r = await run({ code: "print(6 * 7)" });
   check(r.ok && r.stdout.trim() === "42", "runner: a snippet runs");
+  r = await run({ code: "import os; print(os.environ.get('HF_HUB_OFFLINE'))" });
+  check(r.ok && r.stdout.trim() === "1", "runner: Hugging Face is told it is offline");
   r = await run({ path: "sub/args.py", args: ["a", "b c"] });
   check(r.ok && /args \[.a., .b c.\] cwd .*\/model\/sub/.test(r.stdout) && r.files.some((f) => f.path === "sub/made.txt"), "runner: a script runs from its folder and its files are reported");
   for (const bad of [{ path: "../mine.txt" }, { path: "/etc/passwd" }, { path: "sub/evil.py" }, { path: "peek.txt" }, { path: "nope.py" }, {}]) {

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * The Python environment python_run uses under npm start (the bwrap sandbox):
- * a venv in Q38's state folder with numpy, scipy, sympy, matplotlib and the
- * CPU build of PyTorch.
+ * a venv in Q38's state folder with numpy, scipy, sympy, matplotlib,
+ * transformers and the CPU build of PyTorch.
  *
  *   npm run python:setup               # everything (PyTorch adds about 1 GB)
  *   npm run python:setup -- --no-torch # without PyTorch
@@ -43,6 +43,6 @@ if (hasUv) sh("uv", ["venv", "--allow-existing", "--python", base, env]);
 else sh(base, ["-m", "venv", env]);
 const install = (pkgs, extra = []) =>
   hasUv ? sh("uv", ["pip", "install", "--python", py, ...pkgs, ...extra]) : sh(py, ["-m", "pip", "install", ...pkgs, ...extra]);
-install(["numpy", "scipy", "sympy", "matplotlib"]);
+install(["numpy", "scipy", "sympy", "matplotlib", "transformers"]);
 if (torch) install(["torch"], ["--index-url", "https://download.pytorch.org/whl/cpu"]);
 console.log(`\nready: ${env}\nTurn it on in Q38: Setup → Python → let the model run Python.`);
