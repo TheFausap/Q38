@@ -165,7 +165,7 @@ docker compose run --rm q38 npm run skills:sync   # once, to fill the skills vol
 
 - **Network.** On Linux the compose file uses host networking. The container shares the machine's network, so `http://127.0.0.1:8080` in Setup still reaches llama-server. On Docker Desktop, or to keep the container isolated, use the bridge variant at the bottom of `compose.yaml` and point every URL in Setup at `host.docker.internal` instead of `127.0.0.1`.
 - **Data.** Chats, settings, memory and the library go in the `q38-data` volume (`/data`). Skills go in `q38-skills` (`/skills`). `./workspace` is bind-mounted, so files from drops, `github/` saves and the model's `model/` writes show up on the host. The container runs as uid 1000, so the bind-mounted `./workspace` must be writable by uid 1000 on the host.
-- **Python.** The `python-runner` service is the sandbox for `python_run`: its own container with no network, a read-only root, 4 GB of memory, 256 processes and only `./workspace/model` mounted. Q38 reaches it through a Unix socket on the `q38-run` volume. Create `./workspace/model` before the first start, or Docker creates it owned by root. Runs write files as `Q38_UID` (default 1000). The image is about 1.9 GB with PyTorch; build it with `--build-arg WITH_TORCH=0` to leave PyTorch out, or delete the service to go without Python.
+- **Python.** The `python-runner` service is the sandbox for `python_run`: its own container with no network, a read-only root, 4 GB of memory (`Q38_PYTHON_MEMORY` in `.env`: 4G, 8G or 16G), 256 processes and only `./workspace/model` mounted. Q38 reaches it through a Unix socket on the `q38-run` volume. Create `./workspace/model` before the first start, or Docker creates it owned by root. Runs write files as `Q38_UID` (default 1000). The image is about 1.9 GB with PyTorch; build it with `--build-arg WITH_TORCH=0` to leave PyTorch out, or delete the service to go without Python.
 - **GitHub.** The image includes `gh` and mounts `~/.config/gh` read-only. You can set `GH_TOKEN` in `.env` instead. Build with `--build-arg WITH_GH=0` to leave `gh` out.
 - **Architecture.** The image builds natively on amd64 and arm64.
 
@@ -365,8 +365,8 @@ could carry instructions planted for it, so Q38 never runs it outside a sandbox:
 - **npm start (Linux):** bubblewrap with every namespace unshared, so there is no
   network at all, not even this machine. `/usr` and `/etc` are read-only, the home folder
   is not there, `/tmp` is a 512 MB scratch space, and only `./workspace/model` is
-  writable (at `/work`). systemd-run puts each run in its own scope: 4 GB of memory, no
-  swap, 256 processes. Set it up once with `npm run python:setup`, which builds a venv in
+  writable (at `/work`). systemd-run puts each run in its own scope: 4, 8 or 16 GB of memory (Setup → Python →
+  memory per run; choices at or past the machine's RAM are not offered), no swap, 256 processes. Set it up once with `npm run python:setup`, which builds a venv in
   Q38's state folder with numpy, scipy, sympy, matplotlib, transformers and the CPU build of PyTorch
   (about 1.2 GB; `-- --no-torch` leaves PyTorch out). It needs `bwrap` and a systemd
   user session.
@@ -394,8 +394,8 @@ hf download gpt2 --local-dir workspace/model/hf/gpt2
 AutoModelForCausalLM.from_pretrained("/work/hf/gpt2")
 ```
 
-The 4 GB memory cap and the 512 MB file cap above apply, so keep to models of a few hundred
-million parameters.
+The memory cap (4 GB by default) and the 512 MB file cap above apply. At 4 GB keep to models
+of a few hundred million parameters; 16 GB fits a model of 1–2 billion in float32.
 
 ## Listening
 

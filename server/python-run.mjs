@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { MODEL_DIR, modelPath, noLinksOnTheWay } from "./workspace-write.mjs";
 
@@ -28,7 +29,12 @@ const envSeconds = Number(process.env.Q38_PYTHON_MAX_SECONDS);
 export const RUN_MAX_SECONDS = Number.isFinite(envSeconds) && envSeconds > 0 ? Math.floor(envSeconds) : 600;
 /** Output kept from each stream; the client trims it further for the model. */
 const STREAM_CAP = 1_000_000;
+/** The bwrap cap when Setup has made no choice the host can hold (a systemd MemoryMax value). */
 const MEMORY_MAX = process.env.Q38_PYTHON_MEMORY || "4G";
+/** What Setup → Python offers as memory per run, in GB. */
+export const MEMORY_CHOICES_GB = [4, 8, 16];
+/** A choice is offered only below the host's RAM: a cap at or past it would not protect the machine. */
+export const memoryFits = (gb, total = os.totalmem()) => gb * 1024 ** 3 < total;
 const TASKS_MAX = 256;
 const mb = (name, fallback) => {
   const v = Number(process.env[name]);
@@ -228,10 +234,10 @@ function bwrapStatus(envDir) {
   return pending;
 }
 
-function bwrapArgs(envDir, modelDir, cwd, argv) {
+function bwrapArgs(envDir, modelDir, cwd, argv, memory) {
   return [
     "--user", "--scope", "--quiet", "--collect",
-    "-p", `MemoryMax=${MEMORY_MAX}`, "-p", "MemorySwapMax=0", "-p", `TasksMax=${TASKS_MAX}`,
+    "-p", `MemoryMax=${memory}`, "-p", "MemorySwapMax=0", "-p", `TasksMax=${TASKS_MAX}`,
     "--",
     /* scopes take no exec limits: prlimit sets the file-size cap, inherited by the run */
     "prlimit", `--fsize=${FILE_MAX_BYTES}`, "--core=0", "--",
@@ -265,7 +271,7 @@ function bwrapArgs(envDir, modelDir, cwd, argv) {
   ];
 }
 
-function runBwrap(req, { envDir, workspaceRoot, signal }) {
+function runBwrap(req, { envDir, workspaceRoot, memory, signal }) {
   return new Promise((resolve) => {
     const base = path.resolve(workspaceRoot, MODEL_DIR);
     try {
@@ -290,7 +296,7 @@ function runBwrap(req, { envDir, workspaceRoot, signal }) {
     const started = Date.now();
     let child;
     try {
-      child = spawn("systemd-run", bwrapArgs(path.resolve(envDir), base, cwd, argv), {
+      child = spawn("systemd-run", bwrapArgs(path.resolve(envDir), base, cwd, argv, memory), {
         stdio: ["pipe", "pipe", "pipe"],
         detached: true,
       });
@@ -392,10 +398,16 @@ function socketCall(socketPath, method, route, body, signal, timeoutMs) {
 /**
  * The runner for this server: which backend, and a queue in front of it.
  * `envDir` is the local venv; Q38_PYTHON_SOCKET picks the Docker runner.
+ * `memoryGB` is Setup's memory per run, read from the saved settings at each
+ * status and run; only bwrap applies it (in Docker the container's limit holds).
  */
-export function createPythonRunner({ envDir, workspaceRoot }) {
+export function createPythonRunner({ envDir, workspaceRoot, memoryGB = () => undefined }) {
   const socketPath = process.env.Q38_PYTHON_SOCKET || "";
   let queue = Promise.resolve();
+  const bwrapMemory = () => {
+    const gb = Number(memoryGB());
+    return MEMORY_CHOICES_GB.includes(gb) && memoryFits(gb) ? `${gb}G` : MEMORY_MAX;
+  };
 
   const status = async () => {
     if (socketPath) {
@@ -404,7 +416,14 @@ export function createPythonRunner({ envDir, workspaceRoot }) {
         ? { available: true, backend: "socket", python: st.python, packages: st.packages, memory: st.memory, seconds: st.seconds }
         : { available: false, backend: "socket", reason: st.error || "the runner did not answer" };
     }
-    return bwrapStatus(envDir());
+    const st = await bwrapStatus(envDir());
+    if (!st.available) return st;
+    return {
+      ...st,
+      memory: bwrapMemory(),
+      memoryChoices: MEMORY_CHOICES_GB.filter((gb) => memoryFits(gb)),
+      hostMemoryGB: Math.round(os.totalmem() / 1024 ** 3),
+    };
   };
 
   const run = async (body, signal) => {
@@ -428,7 +447,7 @@ export function createPythonRunner({ envDir, workspaceRoot }) {
             signal,
             (req.timeout + 60) * 1000,
           )
-        : runBwrap(req, { envDir: envDir(), workspaceRoot: workspaceRoot(), signal });
+        : runBwrap(req, { envDir: envDir(), workspaceRoot: workspaceRoot(), memory: st.memory, signal });
     };
     const next = queue.then(go, go);
     queue = next.catch(() => {});

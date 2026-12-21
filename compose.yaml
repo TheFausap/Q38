@@ -49,7 +49,7 @@ services:
       - python-runner
 
   # The sandbox for the model's python_run: no network at all, a read-only
-  # root, 4 GB of memory and only ./workspace/model, mounted at /work. q38
+  # root, 4 GB of memory (Q38_PYTHON_MEMORY) and only ./workspace/model, mounted at /work. q38
   # reaches it through a Unix socket on the q38-run volume. Create
   # ./workspace/model before the first start, or Docker makes it owned by root.
   # To go without it, delete this service and the q38-run lines above.
@@ -63,8 +63,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=512m,mode=1777
-    mem_limit: 4g
-    memswap_limit: 4g
+    mem_limit: ${Q38_PYTHON_MEMORY:-4G}
+    memswap_limit: ${Q38_PYTHON_MEMORY:-4G}
     pids_limit: 256
     cpus: ${Q38_PYTHON_CPUS:-4}
     cap_drop: [ALL]
@@ -76,7 +76,7 @@ services:
       # the owner of ./workspace/model on the host: files the runs write are theirs
       RUN_UID: ${Q38_UID:-1000}
       RUN_GID: ${Q38_GID:-1000}
-      RUNNER_MEMORY: 4G
+      RUNNER_MEMORY: ${Q38_PYTHON_MEMORY:-4G}
       RUNNER_MAX_SECONDS: ${Q38_PYTHON_MAX_SECONDS:-600}
     volumes:
       - ./workspace/model:/work

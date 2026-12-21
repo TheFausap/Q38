@@ -10,9 +10,25 @@ export type PythonStatus = {
   reason?: string;
   python?: string;
   packages?: string[];
+  /** the cap runs get now: "8G" (bwrap) or what the Docker runner reports */
   memory?: string;
+  /** the GB choices this host can hold (bwrap only: Docker's limit is the container's) */
+  memoryChoices?: number[];
+  hostMemoryGB?: number;
   seconds?: number;
 };
+
+/** The cap as the model and the user read it: "8G" → "8 GB". */
+export function memoryLabel(memory?: string): string {
+  const m = /^(\d+(?:\.\d+)?)\s*G(?:i?B)?$/i.exec(memory?.trim() ?? "");
+  return m ? `${m[1]} GB` : memory?.trim() || "4 GB";
+}
+
+/** The cap the next run gets: Setup's choice when this sandbox takes it, else what the sandbox reported. */
+export function runMemory(status: PythonStatus | null, choiceGB: number): string {
+  if (status?.backend === "bwrap" && status.memoryChoices?.includes(choiceGB)) return `${choiceGB} GB`;
+  return memoryLabel(status?.memory);
+}
 
 export type PythonRunOutcome = {
   ok: boolean;
@@ -45,8 +61,8 @@ export const PY_MAX_RUNS_PER_TURN = 4;
 /** Characters of output the model gets back from one run. */
 export const PY_OUTPUT_CHARS = 20_000;
 
-/** The tool, with the time limit the sandbox reported. */
-export function pythonTools(seconds = 600) {
+/** The tool, with the time and memory limits the sandbox reported. */
+export function pythonTools(seconds = 600, memory = "4 GB") {
   const limit = seconds % 60 === 0 && seconds >= 120 ? `${seconds / 60} minutes` : `${seconds} seconds`;
   return [
     {
@@ -58,7 +74,7 @@ export function pythonTools(seconds = 600) {
           "relative to model/, run from its own folder) or a short snippet (code). numpy, scipy, sympy, matplotlib, " +
           "torch (CPU) and transformers are installed. No network, so transformers loads weights only from a folder " +
           "under model/, never by hub name. Only the model/ folder can be written, so save plots and results " +
-          `there. At most ${limit} and 4 GB per run. Use it to check a calculation, test a script before handing it ` +
+          `there. At most ${limit} and ${memory} per run. Use it to check a calculation, test a script before handing it ` +
           "over, or compute a number instead of working it out in your head. For a long computation, pass a timeout " +
           "and print progress, so a run stopped at the limit still shows how far it got.",
         parameters: {
@@ -92,7 +108,7 @@ function fenced(text: string): string {
 }
 
 /** What the model reads back after a run. */
-export function runText(label: string, out: PythonRunOutcome, max = PY_OUTPUT_CHARS): string {
+export function runText(label: string, out: PythonRunOutcome, max = PY_OUTPUT_CHARS, memory = "4 GB"): string {
   if (!out.ok) return `### Could not run ${label}\n${out.error || "no reason given"}.`;
   const secs = ((out.ms ?? 0) / 1000).toFixed(1);
   const why = out.timedOut
@@ -102,7 +118,7 @@ export function runText(label: string, out: PythonRunOutcome, max = PY_OUTPUT_CH
       : out.overCap
         ? ` · stopped: ${out.overCap}`
         : out.exit === 137
-          ? " · killed (most likely the 4 GB memory cap)"
+          ? ` · killed (most likely the ${memory} memory cap)`
           : "";
   const parts = [`### Ran ${label} · exit ${out.exit} · ${secs} s${why}`];
   const stdout = (out.stdout ?? "").trimEnd();

@@ -159,14 +159,19 @@ export function refusal(req) {
   return "";
 }
 
-/** Whether the user turned Setup → Python on, as the saved settings say. */
-function pythonTurnedOn() {
+/** The settings the page saved, or {} when there are none. */
+function savedSettings() {
   try {
     const env = JSON.parse(fs.readFileSync(path.join(uiRoot(stateRoot()), "settings.json"), "utf8"));
-    return env?.data?.pythonRun === true;
+    return env?.data && typeof env.data === "object" ? env.data : {};
   } catch {
-    return false;
+    return {};
   }
+}
+
+/** Whether the user turned Setup → Python on, as the saved settings say. */
+function pythonTurnedOn() {
+  return savedSettings().pythonRun === true;
 }
 
 function isTextFile(filePath) {
@@ -1359,6 +1364,7 @@ export function createApi() {
   const python = createPythonRunner({
     envDir: () => (process.env.Q38_PYTHON_ENV ? path.resolve(process.env.Q38_PYTHON_ENV) : path.join(stateRoot(), "python-env")),
     workspaceRoot,
+    memoryGB: () => savedSettings().pythonMemoryGB,
   });
   return async function q38Api(req, res, next) {
     const host = req.headers.host || "localhost";

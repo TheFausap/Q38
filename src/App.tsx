@@ -33,7 +33,7 @@ import {
   webSearch,
 } from "./lib/api";
 import { githubCall, githubStatusCheck, pythonRunCall, pythonStatusCheck, workspaceReadCall, workspaceWriteCall } from "./lib/api";
-import { PY_MAX_RUNS_PER_TURN, pythonTools, runText as pythonRunText, type PythonStatus, type RunRecord } from "./lib/python";
+import { PY_MAX_RUNS_PER_TURN, pythonTools, runMemory, runText as pythonRunText, type PythonStatus, type RunRecord } from "./lib/python";
 import type { OcrInfo, WireMessage } from "./lib/api";
 import {
   GH_MAX_CHARS,
@@ -2084,7 +2084,7 @@ export function App() {
             args.ctrl.signal,
           );
           setWebActive(null);
-          text = pythonRunText(label, out);
+          text = pythonRunText(label, out, undefined, runMemory(pyStatus, settings.pythonMemoryGB));
           if (out.ok && out.files?.length) void refreshTree();
           stats.runs = [{ label: file || "snippet", code: file ? undefined : code, exit: out.exit, ms: out.ms, timedOut: out.timedOut, output: text }];
           break;
@@ -2593,7 +2593,7 @@ export function App() {
     if (settings.webSearch) offered.push(...WEB_TOOLS);
     if (settings.github && ghStatus?.ok) offered.push(...GITHUB_TOOLS);
     if (settings.workspaceWrite) offered.push(...WORKSPACE_TOOLS);
-    if (settings.pythonRun && pyStatus?.available) offered.push(...pythonTools(pyStatus.seconds));
+    if (settings.pythonRun && pyStatus?.available) offered.push(...pythonTools(pyStatus.seconds, runMemory(pyStatus, settings.pythonMemoryGB)));
     if (settings.skills) offered.push(...skillTools(skills));
     if (settings.library) offered.push(...libraryTools(libDocs ?? [], { ocr: Boolean(settings.ocrUrl.trim()) }));
     const tools: unknown[] | undefined = offered.length ? offered : undefined;
@@ -3364,7 +3364,7 @@ function SettingsModal({
         <p className="hint">
           The model can run Python with <code>python_run</code>: a script it wrote, or a short snippet. It runs in a
           sandbox with no network, where only <code>./workspace/model/</code> can be written, for at most{" "}
-          {Math.round((python?.seconds ?? 600) / 60)} minutes and 4 GB a run (<code>Q38_PYTHON_MAX_SECONDS</code> changes
+          {Math.round((python?.seconds ?? 600) / 60)} minutes and {runMemory(python, settings.pythonMemoryGB)} a run (<code>Q38_PYTHON_MAX_SECONDS</code> changes
           the time), and may add at most 2 GB to that folder. Up to {PY_MAX_RUNS_PER_TURN} runs a turn. Under <code>npm start</code> the sandbox is
           bubblewrap (Linux; set it up with <code>npm run python:setup</code>); in Docker it is the{" "}
           <code>python-runner</code> container. The code is the model&apos;s: it may have been steered by a page or a
@@ -3378,6 +3378,31 @@ function SettingsModal({
           />
           let the model run Python in the sandbox
         </label>
+        <label className="field">
+          <span>memory per run</span>
+          <select
+            value={settings.pythonMemoryGB}
+            disabled={python?.backend === "socket"}
+            onChange={(e) => onChange({ ...settings, pythonMemoryGB: Number(e.target.value) as Settings["pythonMemoryGB"] })}
+          >
+            {([4, 8, 16] as const).map((gb) => {
+              /* until the sandbox is checked, every choice is offered; after, only what the host can hold */
+              const fits = !python?.memoryChoices || python.memoryChoices.includes(gb);
+              return (
+                <option key={gb} value={gb} disabled={!fits}>
+                  {gb} GB{fits ? "" : ` — more than this machine's ${python?.hostMemoryGB ?? "?"} GB`}
+                </option>
+              );
+            })}
+          </select>
+        </label>
+        {python?.backend === "socket" && (
+          <p className="hint tiny">
+            In Docker the <code>python-runner</code> container&apos;s limit holds ({runMemory(python, settings.pythonMemoryGB)}): set{" "}
+            <code>Q38_PYTHON_MEMORY</code> (4G, 8G or 16G) in <code>.env</code> and run{" "}
+            <code>docker compose up -d python-runner</code>.
+          </p>
+        )}
         <p className="hint tiny">
           {python === null
             ? "sandbox: not checked yet"

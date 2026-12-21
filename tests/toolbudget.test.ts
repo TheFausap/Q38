@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { estimateTokens } from "../src/lib/context.ts";
 import { toolBriefing } from "../src/lib/toolbrief.ts";
 import { readText } from "../src/lib/workspace.ts";
-import { runText, trimOutput } from "../src/lib/python.ts";
+import { memoryLabel, pythonTools, runMemory, runText, trimOutput } from "../src/lib/python.ts";
 import { budgetScale, constructTokens, dropNoCallMarker, fitResult, missedCall, missedCallNudge, NO_CALL_MARKER, plansCall, stopText, toolLimits, toolWindow, thinkingWasCut, windowUsed } from "../src/lib/toolbudget.ts";
 
 const user = (content: string) => ({ id: "u", role: "user" as const, content });
@@ -95,6 +95,14 @@ const ran = runText("phase0/c.py", { ok: true, exit: 0, ms: 2345, stdout: "C1: P
 assert.match(ran, /^### Ran phase0\/c\.py · exit 0 · 2\.3 s\nstdout:\n```text\nC1: PASS\n```[\s\S]*phase0\/p\.png \(9 bytes, new\)/);
 assert.match(runText("x", { ok: true, exit: 137, ms: 1, stdout: "", stderr: "" }), /memory cap[\s\S]*printed nothing/);
 assert.match(runText("x", { ok: true, exit: 137, ms: 1, timedOut: true }), /time limit/);
+assert.match(runText("x", { ok: true, exit: 137, ms: 1 }, undefined, "16 GB"), /the 16 GB memory cap/);
+assert.equal(memoryLabel("8G"), "8 GB");
+assert.equal(memoryLabel(undefined), "4 GB");
+const bw = { available: true, backend: "bwrap" as const, memory: "4G", memoryChoices: [4, 8] };
+assert.equal(runMemory(bw, 8), "8 GB", "bubblewrap: Setup's choice is the cap");
+assert.equal(runMemory(bw, 16), "4 GB", "a choice the host cannot hold is not what the run gets");
+assert.equal(runMemory({ available: true, backend: "socket", memory: "8G" }, 16), "8 GB", "Docker: the container's limit, whatever Setup says");
+assert.match(pythonTools(600, "8 GB")[0].function.description, /At most 10 minutes and 8 GB per run/);
 assert.equal(runText("x", { ok: false, error: "no sandbox" }), "### Could not run x\nno sandbox.");
 const long = runText("x", { ok: true, exit: 1, ms: 1, stdout: "o".repeat(50_000), stderr: "e".repeat(50_000) + "ValueError: last line" }, 20_000);
 assert.ok(long.length < 21_000 && /ValueError: last line/.test(long) && /characters cut/.test(long), "a flood is cut to its start and end, the traceback kept");

@@ -144,14 +144,15 @@ try {
   const STATE = path.join(tmp, "state");
   process.env.Q38_STATE_DIR = STATE;
   fs.mkdirSync(path.join(STATE, "ui"), { recursive: true });
-  const setPython = (on) =>
-    fs.writeFileSync(path.join(STATE, "ui", "settings.json"), JSON.stringify({ rev: 1, data: { pythonRun: on } }));
+  const setPython = (on, extra = {}) =>
+    fs.writeFileSync(path.join(STATE, "ui", "settings.json"), JSON.stringify({ rev: 1, data: { pythonRun: on, ...extra } }));
   setPython(true);
   /* small caps, so the cap checks are quick */
   process.env.Q38_PYTHON_FILE_MAX_MB = "20";
   process.env.Q38_PYTHON_GROWTH_MAX_MB = "50";
   process.env.Q38_PYTHON_GROWTH_MAX_FILES = "300";
   const { createApi } = await import("../server/api.mjs");
+  const { memoryFits } = await import("../server/python-run.mjs");
   const api = createApi();
   server = http.createServer((req, res) => api(req, res, () => res.end("{}")));
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -161,6 +162,16 @@ try {
     results.push(`- bubblewrap part skipped: ${st.reason}`);
   } else {
     check(st.backend === "bwrap" && /^Python 3/.test(st.python) && st.seconds === 600, "the status names the sandbox, its Python and its 10-minute limit");
+    check(st.memory === "4G" && st.memoryChoices.every((gb) => [4, 8, 16].includes(gb) && gb * 1024 ** 3 < os.totalmem()), "with no choice made, runs get 4 GB, and only choices below the host's RAM are offered");
+    const fitting = st.memoryChoices.at(-1);
+    setPython(true, { pythonMemoryGB: fitting });
+    check((await (await fetch(`${base}/api/python/status`)).json()).memory === `${fitting}G`, `Setup's choice of ${fitting} GB is the cap runs get`);
+    setPython(true, { pythonMemoryGB: 12 });
+    check((await (await fetch(`${base}/api/python/status`)).json()).memory === "4G", "a value Setup does not offer falls back to 4 GB");
+    if (!memoryFits(16)) {
+      setPython(true, { pythonMemoryGB: 16 });
+      check((await (await fetch(`${base}/api/python/status`)).json()).memory === "4G", "so does a choice past the host's RAM");
+    }
     const post = (body, headers = {}) =>
       fetch(`${base}/api/python/run`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
 

@@ -275,6 +275,8 @@ export type Settings = {
   workspaceWrite: boolean;
   /** let the model run Python in the sandbox (python_run) */
   pythonRun: boolean;
+  /** memory one Python run may use, in GB (bubblewrap; in Docker the container's limit holds) */
+  pythonMemoryGB: 4 | 8 | 16;
   /** let the model look up skills (procedure manuals) from the skills folder */
   skills: boolean;
   /** characters of one skill file that may enter the prompt */
@@ -379,6 +381,7 @@ export const DEFAULT_SETTINGS: Settings = {
   githubChars: 12000,
   workspaceWrite: true,
   pythonRun: false,
+  pythonMemoryGB: 4,
   skills: true,
   skillChars: 24000,
   library: true,
