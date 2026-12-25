@@ -12,7 +12,7 @@ import type {
 import type { WebPageOutcome, WebSearchOutcome } from "./web";
 import type { SkillIndex, SkillReadOutcome, SkillSearchOutcome } from "./skills";
 import type { AddOutcome, LibraryJob, LibraryList, ReadOutcome, SearchOutcome } from "./library";
-import type { WorkspaceWriteOutcome } from "./workspace";
+import type { WorkspaceReadOutcome, WorkspaceWriteOutcome } from "./workspace";
 import { ensureImageData, imageDataUrl } from "./images";
 
 export type StreamHandlers = {
@@ -731,6 +731,23 @@ export async function githubCall<T>(op: "tree" | "read" | "search" | "save", bod
     }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) } as T;
+  }
+}
+
+/** The model's workspace_read, through the server; never throws, always an outcome. */
+export async function workspaceReadCall(path: string, start?: number): Promise<WorkspaceReadOutcome> {
+  if (proxyDead) return { ok: false, error: "reading the workspace needs npm run dev or npm start" };
+  const q = new URLSearchParams({ path, ...(start ? { start: String(start) } : {}) });
+  try {
+    const res = await fetch(`/api/workspace/read?${q}`, { cache: "no-store" });
+    const text = await res.text();
+    try {
+      return JSON.parse(text) as WorkspaceReadOutcome;
+    } catch {
+      return { ok: false, error: `the workbench answered ${res.status} with something that is not JSON` };
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

@@ -9,6 +9,8 @@
  * tools exist. The briefing is written from the tools actually offered on the
  * turn, so it never promises one that is not there.
  */
+import { limitsText, type ToolLimits } from "./toolbudget.ts";
+
 type ToolDef = { function?: { name?: string } };
 
 const PURPOSE: Record<string, string> = {
@@ -23,6 +25,7 @@ const PURPOSE: Record<string, string> = {
   github_search: "search GitHub code or repositories",
   github_tree: "list a GitHub repository's files",
   github_read: "read a file from a GitHub repository, a slice of lines at a time",
+  workspace_read: "read back, or list, the files you wrote into the workspace",
   workspace_write: "write a text file into the user's workspace (under model/)",
 };
 
@@ -33,7 +36,7 @@ export function toolNames(tools: unknown[] | undefined): string[] {
 }
 
 /** The briefing for these tools, or "" when there are none. */
-export function toolBriefing(tools: unknown[] | undefined): string {
+export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits): string {
   const names = toolNames(tools);
   if (!names.length) return "";
   const has = (n: string) => names.includes(n);
@@ -71,8 +74,14 @@ export function toolBriefing(tools: unknown[] | undefined): string {
     lines.push(
       "When the user asks you to write, save or create a file, call workspace_write with the whole file as content " +
         "instead of only showing it in your reply; then say where it went (./workspace/model/<path>). " +
-        "To change a file you wrote earlier, write it again with mode overwrite.",
+        (has("workspace_read")
+          ? "To change a file you wrote earlier, workspace_read it first, then write it again with mode overwrite. "
+          : "To change a file you wrote earlier, write it again with mode overwrite. ") +
+        "Put a file's text straight into the call instead of drafting it in your thinking, and never say a file " +
+        "was written before the call has come back.",
     );
   }
+  const budget = limits ? limitsText(names, limits) : "";
+  if (budget) lines.push("", budget);
   return lines.join("\n");
 }

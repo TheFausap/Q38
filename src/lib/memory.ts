@@ -108,7 +108,7 @@ export function pathsIn(text: string, limit = 4): string[] {
 export function labelFor(messages: ChatMessage[]): string {
   const user = messages.find((m) => m.role === "user" && m.content.trim());
   const raw = (user?.content || messages[0]?.content || "").replace(/\s+/g, " ").trim();
-  return raw.replace(/^\{REASON:[a-z]+\}\s*/i, "").slice(0, 120);
+  return raw.replace(/^\{REASON:[^}]*\}\s*/i, "").slice(0, 120);
 }
 
 /** Everything the register needs about a chunk, worked out from its messages. */

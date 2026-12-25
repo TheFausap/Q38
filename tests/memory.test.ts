@@ -85,6 +85,9 @@ function ref(over: Partial<ArchiveRef> & { seq: number; terms: string[]; label: 
   ]);
   assert.ok(/retry loop into src\/lib\/api\.ts/.test(label), `the label is the question: ${label}`);
   assert.ok(!/\{REASON/.test(labelFor([msg("user", "{REASON:coder} explain the meter")])), "never the tag");
+  for (const t of ["007", "x007", "agi-teacher-coder", "iagi-teacher-007"]) {
+    assert.equal(labelFor([msg("user", `{REASON:${t}} explain the meter`)]), "explain the meter", t);
+  }
 
   const described = registerLine({
     id: "c003",

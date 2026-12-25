@@ -1,7 +1,7 @@
 /**
  * The tool briefing: what the model is told about the tools a turn carries.
  *
- *   node --experimental-strip-types tests/toolbrief.test.ts
+ *   node --import ./tests/ts-resolve.mjs --experimental-strip-types tests/toolbrief.test.ts
  */
 import assert from "node:assert/strict";
 import { toolBriefing, toolNames } from "../src/lib/toolbrief.ts";

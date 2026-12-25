@@ -76,6 +76,7 @@ const SEARCH_PORT = 8176;
 
 /* ---------------------------------------------------- stub llama-server */
 const calls = [];
+const workspaceWrites = [];
 /** asks already answered, keyed `<tool>::<the user message that asked>` */
 const answered = new Set();
 const stub = http.createServer((req, res) => {
@@ -147,7 +148,10 @@ const stub = http.createServer((req, res) => {
           },
         ],
       });
-      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+      /* FULLPLEASE: most of the 3000-token window is already spent, mostly from cache */
+      /* WRITEPLEASE: past the window already, so each write would grow an overflowing prompt */
+      const timings = /WRITEPLEASE/.test(newestText) ? { prompt_n: 100, cache_n: 2800, predicted_n: 20 } : /FULLPLEASE/.test(newestText) ? { prompt_n: 100, cache_n: 2500, predicted_n: 20 } : { prompt_n: 900, predicted_n: 20 };
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], timings });
       res.write("data: [DONE]\n\n");
       res.end();
     };
@@ -209,9 +213,52 @@ const stub = http.createServer((req, res) => {
       for (const piece of text.match(/[\s\S]{1,30}/g) || []) {
         chunk({ choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] });
       }
-      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], timings: { prompt_n: 900, predicted_n: 60 } });
       res.write("data: [DONE]\n\n");
       res.end();
+      return;
+    }
+    /* CUTPLEASE: the server ends the thinking, and the reply claims a write that never happened */
+    const said = JSON.stringify(body.messages);
+    if (/CUTPLEASE/.test(newestText)) {
+      chunk({ choices: [{ index: 0, delta: { reasoning_content: "Draft: print(2). Then workspace_write it.\n\nI have thought about this long enough; time to give my answer.\n" }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: { content: "Files written." }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], timings: { prompt_n: 900, predicted_n: 60 } });
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    }
+    /* PLANPLEASE: the thinking ends on "Let me write." and the turn just stops */
+    if (/PLANPLEASE|NOCALLPLEASE/.test(newestText)) {
+      const plan = /PLANPLEASE/.test(newestText);
+      chunk({ choices: [{ index: 0, delta: { reasoning_content: plan ? "Draft: print(3).\n\nLet me write.\n" : "The sum is 4. Let me write it out.\n" }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: { content: plan ? "Logging the closure, then building Phase 1." : "The sum is 4." }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], timings: { prompt_n: 900, predicted_n: 40 } });
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    }
+    if (/Workbench note/.test(newestText) && /NOCALLPLEASE/.test(said)) {
+      chunk({ choices: [{ index: 0, delta: { content: "[[no-tool-call]]" }, finish_reason: null }] });
+      chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], timings: { prompt_n: 900, predicted_n: 5 } });
+      res.write("data: [DONE]\n\n");
+      res.end();
+      return;
+    }
+    if (/Workbench note/.test(newestText) && /PLANPLEASE/.test(said) && !said.includes("### Created")) {
+      emit("workspace_write", JSON.stringify({ path: "src/c.py", content: "print(3)\n" }));
+      return;
+    }
+    if (/Workbench note/.test(newestText) && !body.messages.some((m) => m.role === "tool")) {
+      emit("workspace_read", '{"path":"src/a.py"}');
+      return;
+    }
+    if (/Workbench note/.test(newestText) && !said.includes("### Created")) {
+      emit("workspace_write", JSON.stringify({ path: "src/b.py", content: "print(2)\n" }));
+      return;
+    }
+    if (/WRITEPLEASE/.test(newestText) && offered("workspace_write")) {
+      emit("workspace_write", JSON.stringify({ path: "src/a.py", content: "print(1)\n" }));
       return;
     }
     if (greedy && offered("skill_load")) {
@@ -323,6 +370,14 @@ const realFetch = globalThis.fetch;
 let memoryBroken = false;
 const patched = (input, init) => {
   const url = typeof input === "string" ? input : input?.url ?? String(input);
+  /* the model's writes are answered here, so a test never touches ./workspace */
+  if (url.startsWith("/api/workspace/write")) {
+    workspaceWrites.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ ok: true, path: "model/src/a.py", bytes: 9, created: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  if (url.startsWith("/api/workspace/read")) {
+    return new Response(JSON.stringify({ ok: true, path: "model/src/a.py", content: "print(1)", start: 1, end: 1, total: 1 }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
   if (memoryBroken && url.startsWith("/api/memory/")) {
     return Promise.resolve(
       new Response(JSON.stringify({ ok: false, error: "the disk is not answering" }), {
@@ -798,6 +853,56 @@ try {
   }, 5000);
   const lastReply = stored().messages[stored().messages.length - 1];
   check(/Noted\. The retry helper/.test(lastReply.content), "the turn ends with an answer, not a preamble");
+
+  check(/tools stopped: the tool budget was used up/.test(JSON.stringify(lastReply.trace)), "the trace says why the tools stopped");
+  check(/raise the tool budget in Setup/.test(allText()), "and the banner says what to do about it");
+  check(/Limits for one reply: at most 6 rounds/.test(JSON.stringify(greedyCalls[0].messages)), "the model was told its limits up front");
+
+  /* --- 11d. a nearly full window stops the tools before the budget does - */
+  const beforeFull = calls.length;
+  await ask("look this up FULLPLEASE GREEDYSKILL");
+  const fullCalls = calls.slice(beforeFull);
+  check(fullCalls.length === 2, `no tool runs without room for its result (${fullCalls.length} rounds)`);
+  check(!fullCalls[1].tools?.length && /context window is nearly full/.test(JSON.stringify(fullCalls[1].messages)), "the model is told why, and answers");
+  check(/Tools stopped: the context window is nearly full/.test(allText()), "and so is the user");
+
+  /* a write still runs in a full window, but no second round of them is offered */
+  const beforeWrite = calls.length;
+  await ask("scaffold it WRITEPLEASE");
+  const writeCalls = calls.slice(beforeWrite);
+  check(workspaceWrites.length === 1 && writeCalls.length === 2, `an overflowing window ends a run of writes (${workspaceWrites.length} written, ${writeCalls.length} rounds)`);
+  const afterWrite = writeCalls[1]?.messages ?? [];
+  check(!writeCalls[1]?.tools?.length && afterWrite.some((m) => m.role === "tool" && !/Not run/.test(m.content)), "the file it wrote is reported, then it has to answer");
+
+  /* thinking cut by the server, a write claimed but never made: asked once, it makes it */
+  const beforeCut = calls.length;
+  workspaceWrites.length = 0;
+  await ask("rewrite it CUTPLEASE");
+  const cutCalls = calls.slice(beforeCut);
+  check(cutCalls.length === 4 && workspaceWrites.length === 1 && workspaceWrites[0].path === "src/b.py", `the promised write is made after one nudge (${cutCalls.length} rounds)`);
+  const nudgeWire = cutCalls[1]?.messages ?? [];
+  check(/Draft: print\(2\)/.test(nudgeWire[nudgeWire.length - 2]?.reasoning_content ?? ""), "the model gets its own draft back");
+  check(cutCalls[2].messages.some((m) => m.role === "tool" && /print\(1\)/.test(m.content)), "workspace_read hands it the file on disk");
+  const cutReply = stored().messages[stored().messages.length - 1];
+  check(cutReply.trace?.[0]?.cut === true && /cut short before it made a tool call/.test(JSON.stringify(cutReply.trace)), "the trace shows the cut and the nudge");
+  check(!/Workbench note/.test(JSON.stringify(stored().messages)), "the nudge stays out of the transcript");
+
+  /* the thinking ends on "Let me write." and the turn stops: asked once, it writes */
+  const beforePlan = calls.length;
+  workspaceWrites.length = 0;
+  await ask("close it out PLANPLEASE");
+  const planCalls = calls.slice(beforePlan);
+  check(planCalls.length === 3 && workspaceWrites.length === 1 && workspaceWrites[0].path === "src/c.py", `a planned call that never came is made after one nudge (${planCalls.length} rounds)`);
+  check(/planned a tool call it did not make/.test(JSON.stringify(stored().messages[stored().messages.length - 1].trace)), "the trace says why it was asked");
+
+  /* a false alarm: the model answers with the marker, and nothing shows */
+  const beforeNoCall = calls.length;
+  workspaceWrites.length = 0;
+  await ask("add two and two NOCALLPLEASE");
+  const noCallReply = stored().messages[stored().messages.length - 1];
+  check(calls.length - beforeNoCall === 2 && workspaceWrites.length === 0, "no call was meant: one short round, nothing written");
+  check(noCallReply.content === "The sum is 4.", `and the reply is left as it was (${JSON.stringify(noCallReply.content)})`);
+  check(!/no-tool-call/.test(allText()), "the marker never shows");
 
   /* --- 12. unarchive brings everything back --------------------------- */
   const unarchive = byText(/unarchive/);
