@@ -28,4 +28,18 @@ const recallOnly = toolBriefing([tool("recall")]);
 assert.match(recallOnly, /- recall: read earlier conversation/);
 assert.doesNotMatch(recallOnly, /Never tell the user/, "no browsing claim when nothing browses");
 
+const py = toolBriefing([tool("python_run"), tool("workspace_write")]);
+assert.match(py, /you CAN run Python/);
+assert.match(py, /run a script you wrote before telling the user it works/);
+assert.doesNotMatch(toolBriefing([tool("workspace_write")]), /python_run/, "no Python promise without the tool");
+
+/* when to open a skill: named only for skills that are installed, and only with skill_load */
+const withSkills = toolBriefing([tool("skill_load"), tool("python_run")], undefined, ["numerical-verification", "sympy", "qiskit"]);
+assert.match(withSkills, /skill_load before you start/, "the briefing says to load a matching skill first");
+assert.match(withSkills, /- numerical-verification: before numerical or mathematical work/);
+assert.match(withSkills, /- sympy: before symbolic algebra/);
+assert.doesNotMatch(withSkills, /statistical-power/, "a skill that is not installed is not named");
+assert.doesNotMatch(toolBriefing([tool("python_run")], undefined, ["numerical-verification"]), /numerical-verification/, "no cue without skill_load");
+assert.doesNotMatch(toolBriefing([tool("skill_load")], undefined, ["qiskit"]), /before you start/, "no cue line when none of its skills is installed");
+
 console.log("tool briefing checks passed");

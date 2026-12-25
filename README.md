@@ -16,6 +16,7 @@ The UI is built around Turbo Brilliance — the reasoning constructs, matching i
 - **Disk memory**: older turns move to a chunk file off the window and stand in as one exact register line; a turn recalls what it needs, you can pull any chunk back by hand (`/recall 3`), and the model can ask for one itself
 - **Web search the model drives itself**: `web_search` / `web_fetch` tools, capped and sourced, keyless by default
 - **Skills**: procedure manuals (K-Dense's scientific-agent-skills) the model loads on demand
+- **Python, sandboxed**: the model runs its scripts and snippets (numpy, scipy, sympy, matplotlib, PyTorch on the CPU, transformers) with no network and only `workspace/model` writable, and reads the output instead of guessing it
 - **Library**: PDFs and long documents read once, chunked by section, searched by keyword and meaning, optionally OCR'd
 - **Tools that actually run**: a briefing tells the model which tools it has, results go back as proper tool messages, and calls a fine-tune writes as text (or inside its thinking) are still executed — every multi-round turn carries a **turn trace**
 - **Context folding**: the fallback when the store is out of reach, one handoff brief instead of the old turns
@@ -103,7 +104,7 @@ npm install
 npm run dev
 ```
 
-Vite binds `0.0.0.0:5173`. Long generations (slow GPU, big `xhigh` traces) are streamed with **no idle timeout** — stop with the UI button or Escape. The bundled middleware exposes:
+Vite binds `127.0.0.1:5173`, this machine only; `HOST=0.0.0.0 npm run dev` opens it to the network (see *Listening* below). Long generations (slow GPU, big `xhigh` traces) are streamed with **no idle timeout** — stop with the UI button or Escape. The bundled middleware exposes:
 
 | Route | Role |
 | --- | --- |
@@ -112,6 +113,7 @@ Vite binds `0.0.0.0:5173`. Long generations (slow GPU, big `xhigh` traces) are s
 | `/api/workspace/tree` | file tree for `WORKSPACE_DIR` (default `./workspace`) |
 | `/api/workspace/file` | read a text file for context pinning |
 | `/api/workspace/read` | the model's `workspace_read`: a file in `model/`, or the list of them |
+| `/api/python/status` `/run` | the model's `python_run`, in the sandbox (below) |
 | `/api/workspace/upload` | write a dropped file into `WORKSPACE_DIR` |
 | `/api/demo/chat` | SSE demo if the model is offline |
 | `/api/memory/list` `/chunk` `/put` `/forget` | the disk store behind memory (below) |
@@ -163,6 +165,7 @@ docker compose run --rm q38 npm run skills:sync   # once, to fill the skills vol
 
 - **Network.** On Linux the compose file uses host networking. The container shares the machine's network, so `http://127.0.0.1:8080` in Setup still reaches llama-server. On Docker Desktop, or to keep the container isolated, use the bridge variant at the bottom of `compose.yaml` and point every URL in Setup at `host.docker.internal` instead of `127.0.0.1`.
 - **Data.** Chats, settings, memory and the library go in the `q38-data` volume (`/data`). Skills go in `q38-skills` (`/skills`). `./workspace` is bind-mounted, so files from drops, `github/` saves and the model's `model/` writes show up on the host. The container runs as uid 1000, so the bind-mounted `./workspace` must be writable by uid 1000 on the host.
+- **Python.** The `python-runner` service is the sandbox for `python_run`: its own container with no network, a read-only root, 4 GB of memory (`Q38_PYTHON_MEMORY` in `.env`: 4G, 8G or 16G), 256 processes and only `./workspace/model` mounted. Q38 reaches it through a Unix socket on the `q38-run` volume. Create `./workspace/model` before the first start, or Docker creates it owned by root. Runs write files as `Q38_UID` (default 1000). The image is about 1.9 GB with PyTorch; build it with `--build-arg WITH_TORCH=0` to leave PyTorch out, or delete the service to go without Python.
 - **GitHub.** The image includes `gh` and mounts `~/.config/gh` read-only. You can set `GH_TOKEN` in `.env` instead. Build with `--build-arg WITH_GH=0` to leave `gh` out.
 - **Architecture.** The image builds natively on amd64 and arm64.
 
@@ -339,12 +342,74 @@ Setup → *characters per skill file*) plus the list of files beside it, which t
 model can open with `file=references/…`. A turn may load 4 skill files and run 3
 skill searches; the reply carries a `skill · qutip` badge for each one read.
 
-**What it will not do.** Q38 has no code execution, so a skill is text: the model is
-told it cannot run a skill's scripts and must show code rather than claim results.
+**What it will not do.** A skill is text: its scripts are not run for the model. With
+**Python** on (below), the model can run code it writes itself in the sandbox; without it,
+it is told to show code rather than claim results.
 Reads stay inside the skill's own folder and only text files are served. Skill text
 is third-party reference material and is labelled as such in the prompt.
 `paper-lookup` works well with `web_fetch`: its endpoints (OpenAlex, Crossref, arXiv)
 are public JSON and Atom APIs the page reader accepts.
+
+## Python
+
+With **Setup → Python** on, the model gets `python_run`: it runs a script it wrote with
+`workspace_write` (from the script's own folder) or a short snippet, and reads back the
+exit code, stdout and stderr (20k characters, the start and the end of a longer output,
+the traceback first) and the files the run wrote. The tool briefing tells it to compute
+numbers instead of working them out in its head, and to run a script before saying it
+works. Each run shows under the reply, folded: what ran, how it ended, what the model saw.
+
+**The sandbox.** The code is the model's, and the model reads web pages and papers that
+could carry instructions planted for it, so Q38 never runs it outside a sandbox:
+
+- **npm start (Linux):** bubblewrap with every namespace unshared, so there is no
+  network at all, not even this machine. `/usr` and `/etc` are read-only, the home folder
+  is not there, `/tmp` is a 512 MB scratch space, and only `./workspace/model` is
+  writable (at `/work`). systemd-run puts each run in its own scope: 4, 8 or 16 GB of memory (Setup → Python →
+  memory per run; choices at or past the machine's RAM are not offered), no swap, 256 processes. Set it up once with `npm run python:setup`, which builds a venv in
+  Q38's state folder with numpy, scipy, sympy, matplotlib, transformers and the CPU build of PyTorch
+  (about 1.2 GB; `-- --no-torch` leaves PyTorch out). It needs `bwrap` and a systemd
+  user session.
+- **Docker:** the `python-runner` container (above).
+- **Anywhere else** (macOS, Windows without Docker), the tool is not offered.
+
+Every run has at most 10 minutes (`Q38_PYTHON_MAX_SECONDS`; the model may ask for less);
+the Stop button kills it, child processes included. A run may write files of up to 512 MB
+and add at most 2 GB or 20,000 files to `./workspace/model`; past that it is stopped.
+Each run starts with an empty home and `/tmp`, so nothing one run leaves there reaches the
+next. Runs queue one at a time. The server runs nothing unless Setup → Python is on in
+the saved settings, whatever a request says. A turn may run Python 4 times on the normal tool budget.
+Files a run writes land in `./workspace/model`, where you may later run them yourself,
+outside the sandbox: read them first.
+
+**Hugging Face models.** With no network, `transformers` cannot download anything, and
+runs have `HF_HUB_OFFLINE=1` so they fail at once rather than wait on a timeout. Download
+the weights on the host into `./workspace/model`, then load them by path:
+
+```bash
+hf download gpt2 --local-dir workspace/model/hf/gpt2
+```
+
+```python
+AutoModelForCausalLM.from_pretrained("/work/hf/gpt2")
+```
+
+The memory cap (4 GB by default) and the 512 MB file cap above apply. At 4 GB keep to models
+of a few hundred million parameters; 16 GB fits a model of 1–2 billion in float32.
+
+## Listening
+
+Q38 listens on `127.0.0.1` by default, `npm run dev`, `npm start` and the Docker image
+alike, and answers only to the names `localhost`, `127.0.0.1` and `[::1]`, so another
+site's page cannot reach it by rebinding its own domain to this machine. Requests that
+change something must come from Q38's own page: another site's page is refused, even
+with a form-style request that skips the browser's CORS check.
+
+To use Q38 from other machines on your network, set `HOST=0.0.0.0` (with Docker,
+`Q38_HOST=0.0.0.0`) and list the names you will open it by in `Q38_ALLOWED_HOSTS`, for
+example `Q38_ALLOWED_HOSTS=workstation.lan,192.168.1.20`. With `HOST=0.0.0.0` and no list,
+any name is answered. Q38 has no login: anyone who can reach it can use your models,
+your GitHub token and, with Python on, run code in the sandbox.
 
 ## Library
 
@@ -447,10 +512,17 @@ or `Q38_LIBRARY_DIR`: `docs/<id>/` holds the original file, `chunks.json`, `meta
 ```bash
 npm test             # everything
 npm run test:unit    # pure logic: memory rules, web, skill and library tool text, the tool briefing, text tool calls, markdown  (no DOM, no network)
-npm run test:server  # the store, web, skill, library and image routes over real HTTP against stubs and fixtures
+npm run test:server  # the store, web, skill, library, Python and image routes over real HTTP against stubs and fixtures
 npm run test:ui      # the whole workbench in jsdom, against a stub model
 ```
 
+- `tests/python-run-routes.mjs` — the Python sandbox, both backends: the bubblewrap
+  one through the real API (skipped where bwrap or a systemd user session is missing)
+  and the Docker runner's service on a temp socket. Runs, arguments, exit codes and
+  tracebacks come back, then the code tries to get out: the home folder, files beside
+  `model/`, the network (this machine's Q38 API included), writing under `/usr`, `/etc`
+  or `/`, links out of `model/`, paths with `..`, endless loops, children left running,
+  6 GB of memory, a flood of output, and a turn stopped mid-run.
 - `tests/store-routes.mjs` — the state store on disk: durable writes leave no temp
   files, revisions, a late same-tab write never overwrites a newer reply, a stale tab
   gets a conflict, deletes, path safety, corrupt and torn files.

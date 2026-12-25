@@ -57,7 +57,7 @@ export function modelPath(raw) {
 }
 
 /** No symlink anywhere between the model's folder and the target. */
-function noLinksOnTheWay(base, segs) {
+export function noLinksOnTheWay(base, segs) {
   let cur = base;
   for (const seg of segs) {
     cur = path.join(cur, seg);
