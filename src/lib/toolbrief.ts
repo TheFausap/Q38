@@ -26,8 +26,34 @@ const PURPOSE: Record<string, string> = {
   github_tree: "list a GitHub repository's files",
   github_read: "read a file from a GitHub repository, a slice of lines at a time",
   workspace_read: "read back, or list, the files you wrote into the workspace",
+  python_run: "run Python (numpy, scipy, sympy, matplotlib, torch, transformers) in a sandbox and read its output",
   workspace_write: "write a text file into the user's workspace (under model/)",
 };
+
+/**
+ * Skills worth opening before a kind of work, named in the briefing when they
+ * are installed. A model given skill_load and a catalogue rarely opens one on
+ * its own; told when, it does. Order: the most general first.
+ */
+const SKILL_WHEN: { skill: string; when: string }[] = [
+  { skill: "numerical-verification", when: "before numerical or mathematical work: a derivation you will rely on, a script that measures or simulates something, a claim that a quantity scales as A^k or n^k, or a pass/fail threshold" },
+  { skill: "sympy", when: "before symbolic algebra, calculus or solving equations exactly" },
+  { skill: "statistical-power", when: "before choosing how many trials, samples or seeds a test needs" },
+  { skill: "statistical-analysis", when: "before choosing or reporting a statistical test" },
+  { skill: "uncertainty-and-units", when: "before propagating errors or checking physical units" },
+];
+
+/** The briefing's line on when to load a skill, for the skills installed. */
+export function skillCues(installed: string[]): string {
+  const have = new Set(installed);
+  const cues = SKILL_WHEN.filter((c) => have.has(c.skill));
+  if (!cues.length) return "";
+  return [
+    "Load the matching skill with skill_load before you start, unless it is already loaded earlier in this conversation:",
+    ...cues.map((c) => `- ${c.skill}: ${c.when}`),
+    "Then follow it; say which skill you used.",
+  ].join("\n");
+}
 
 export function toolNames(tools: unknown[] | undefined): string[] {
   return (tools ?? [])
@@ -36,7 +62,7 @@ export function toolNames(tools: unknown[] | undefined): string[] {
 }
 
 /** The briefing for these tools, or "" when there are none. */
-export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits): string {
+export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits, skills: string[] = []): string {
   const names = toolNames(tools);
   if (!names.length) return "";
   const has = (n: string) => names.includes(n);
@@ -49,6 +75,7 @@ export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits):
   if (has("web_search") || has("web_fetch")) can.push("you DO have internet access through web_search and web_fetch");
   if (has("github_read")) can.push("you CAN read GitHub repositories — public and the user's private ones — through github_tree and github_read");
   if (has("workspace_write")) can.push("you CAN write files into the user's workspace through workspace_write");
+  if (has("python_run")) can.push("you CAN run Python and see its output through python_run");
   if (has("doc_add")) can.push("you CAN download and read PDFs and papers through doc_add, then doc_search and doc_read");
   if (can.length) {
     lines.push(
@@ -80,6 +107,17 @@ export function toolBriefing(tools: unknown[] | undefined, limits?: ToolLimits):
         "Put a file's text straight into the call instead of drafting it in your thinking, and never say a file " +
         "was written before the call has come back.",
     );
+  }
+  if (has("python_run")) {
+    lines.push(
+      "Run code instead of guessing what it prints: compute numbers and thresholds with python_run rather than in your " +
+        "head, and run a script you wrote before telling the user it works. Report what the run printed, not what you " +
+        "expected it to print; if it failed, fix it and run it again.",
+    );
+  }
+  if (has("skill_load")) {
+    const cues = skillCues(skills);
+    if (cues) lines.push("", cues);
   }
   const budget = limits ? limitsText(names, limits) : "";
   if (budget) lines.push("", budget);

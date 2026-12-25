@@ -32,7 +32,8 @@ import {
   webFetchPage,
   webSearch,
 } from "./lib/api";
-import { githubCall, githubStatusCheck, workspaceReadCall, workspaceWriteCall } from "./lib/api";
+import { githubCall, githubStatusCheck, pythonRunCall, pythonStatusCheck, workspaceReadCall, workspaceWriteCall } from "./lib/api";
+import { PY_MAX_RUNS_PER_TURN, pythonTools, runMemory, runText as pythonRunText, type PythonStatus, type RunRecord } from "./lib/python";
 import type { OcrInfo, WireMessage } from "./lib/api";
 import {
   GH_MAX_CHARS,
@@ -413,6 +414,16 @@ export function App() {
   useEffect(() => {
     if (settings.github) void reloadGithub();
   }, [settings.github, reloadGithub]);
+  /** whether the Python sandbox is there (null until first asked) */
+  const [pyStatus, setPyStatus] = useState<PythonStatus | null>(null);
+  const reloadPython = useCallback(async () => {
+    const st = await pythonStatusCheck();
+    setPyStatus(st);
+    return st;
+  }, []);
+  useEffect(() => {
+    if (settings.pythonRun) void reloadPython();
+  }, [settings.pythonRun, reloadPython]);
   const [memBusy, setMemBusy] = useState<string | null>(null);
   const [memRoot, setMemRoot] = useState<string>("");
   const [folding, setFolding] = useState(false);
@@ -2004,7 +2015,7 @@ export function App() {
     /** One call, run by the handler that owns its tool; the text is its result. */
     const runOne = async (call: { id: string; name: string; arguments: string }) => {
       const one = [call];
-      const stats = { recalled: 0, searched: 0, opened: 0, skills: [] as string[], docs: [] as string[] };
+      const stats = { recalled: 0, searched: 0, opened: 0, skills: [] as string[], docs: [] as string[], runs: [] as RunRecord[] };
       let text = "";
       switch (call.name) {
         case "recall": {
@@ -2056,6 +2067,26 @@ export function App() {
           sources.push(...r.sources);
           stats.opened = call.name === "github_read" ? 1 : 0;
           stats.searched = call.name === "github_search" ? 1 : 0;
+          break;
+        }
+        case "python_run": {
+          const a = argsOf(call.arguments);
+          const file = typeof a.path === "string" ? a.path.trim() : "";
+          const code = typeof a.code === "string" ? a.code : "";
+          const label = file || "a snippet";
+          setWebActive({ kind: "open", label: `run ${file || "python"}` });
+          const out = await pythonRunCall(
+            {
+              ...(file ? { path: file } : { code }),
+              args: Array.isArray(a.args) ? a.args.map(String) : undefined,
+              timeout: Number(a.timeout) || undefined,
+            },
+            args.ctrl.signal,
+          );
+          setWebActive(null);
+          text = pythonRunText(label, out, undefined, runMemory(pyStatus, settings.pythonMemoryGB));
+          if (out.ok && out.files?.length) void refreshTree();
+          stats.runs = [{ label: file || "snippet", code: file ? undefined : code, exit: out.exit, ms: out.ms, timedOut: out.timedOut, output: text }];
           break;
         }
         case "workspace_read": {
@@ -2180,7 +2211,7 @@ export function App() {
       }
 
       const responses: WireMessage[] = [];
-      const hop = { recalled: 0, searched: 0, opened: 0, skills: [] as string[], docs: [] as string[] };
+      const hop = { recalled: 0, searched: 0, opened: 0, skills: [] as string[], docs: [] as string[], runs: [] as RunRecord[] };
       for (const c of called) {
         if (args.ctrl.signal.aborted) break;
         if ((used[c.name] ?? 0) >= (caps[c.name] ?? 4)) {
@@ -2210,6 +2241,7 @@ export function App() {
         hop.opened += r.stats.opened;
         hop.skills.push(...r.stats.skills);
         hop.docs.push(...r.stats.docs);
+        hop.runs.push(...r.stats.runs);
       }
       if (args.ctrl.signal.aborted) break;
 
@@ -2233,6 +2265,7 @@ export function App() {
         opened: (m.opened ?? 0) + hop.opened,
         skillsRead: hop.skills.length ? [...new Set([...(m.skillsRead ?? []), ...hop.skills])] : m.skillsRead,
         docsUsed: hop.docs.length ? [...new Set([...(m.docsUsed ?? []), ...hop.docs])] : m.docsUsed,
+        runs: hop.runs.length ? [...(m.runs ?? []), ...hop.runs] : m.runs,
       }));
       /* writes run even in a full window, but their text is in the next prompt:
          once that and the reply no longer fit, this was the last round */
@@ -2560,11 +2593,16 @@ export function App() {
     if (settings.webSearch) offered.push(...WEB_TOOLS);
     if (settings.github && ghStatus?.ok) offered.push(...GITHUB_TOOLS);
     if (settings.workspaceWrite) offered.push(...WORKSPACE_TOOLS);
+    if (settings.pythonRun && pyStatus?.available) offered.push(...pythonTools(pyStatus.seconds, runMemory(pyStatus, settings.pythonMemoryGB)));
     if (settings.skills) offered.push(...skillTools(skills));
     if (settings.library) offered.push(...libraryTools(libDocs ?? [], { ocr: Boolean(settings.ocrUrl.trim()) }));
     const tools: unknown[] | undefined = offered.length ? offered : undefined;
     /* and say so in words, first thing after the system prompt */
-    const briefing = toolBriefing(tools, toolLimits(settings.toolBudget));
+    const briefing = toolBriefing(
+      tools,
+      toolLimits(settings.toolBudget),
+      (skills?.skills ?? []).map((s) => s.name),
+    );
     if (briefing) systemExtra = [briefing, ...systemExtra];
     setLastTools(toolNames(tools));
 
@@ -3048,6 +3086,8 @@ export function App() {
           onPing={() => void refreshStatus()}
           github={ghStatus}
           onGithubCheck={() => void reloadGithub()}
+          python={pyStatus}
+          onPythonCheck={() => void reloadPython()}
         />
       )}
     </div>
@@ -3097,6 +3137,8 @@ function SettingsModal({
   onPing,
   github,
   onGithubCheck,
+  python,
+  onPythonCheck,
 }: {
   settings: Settings;
   onChange: (s: Settings) => void;
@@ -3104,6 +3146,8 @@ function SettingsModal({
   onPing: () => void;
   github: GithubStatus | null;
   onGithubCheck: () => void;
+  python: PythonStatus | null;
+  onPythonCheck: () => void;
 }) {
   return (
     <div className="modal-back" onClick={onClose}>
@@ -3316,6 +3360,59 @@ function SettingsModal({
           />
           let the model write and read files in ./workspace/model
         </label>
+        <div className="group-label">Python</div>
+        <p className="hint">
+          The model can run Python with <code>python_run</code>: a script it wrote, or a short snippet. It runs in a
+          sandbox with no network, where only <code>./workspace/model/</code> can be written, for at most{" "}
+          {Math.round((python?.seconds ?? 600) / 60)} minutes and {runMemory(python, settings.pythonMemoryGB)} a run (<code>Q38_PYTHON_MAX_SECONDS</code> changes
+          the time), and may add at most 2 GB to that folder. Up to {PY_MAX_RUNS_PER_TURN} runs a turn. Under <code>npm start</code> the sandbox is
+          bubblewrap (Linux; set it up with <code>npm run python:setup</code>); in Docker it is the{" "}
+          <code>python-runner</code> container. The code is the model&apos;s: it may have been steered by a page or a
+          paper it read, which is why it never runs outside the sandbox.
+        </p>
+        <label className="tiny-check block">
+          <input
+            type="checkbox"
+            checked={settings.pythonRun}
+            onChange={(e) => onChange({ ...settings, pythonRun: e.target.checked })}
+          />
+          let the model run Python in the sandbox
+        </label>
+        <label className="field">
+          <span>memory per run</span>
+          <select
+            value={settings.pythonMemoryGB}
+            disabled={python?.backend === "socket"}
+            onChange={(e) => onChange({ ...settings, pythonMemoryGB: Number(e.target.value) as Settings["pythonMemoryGB"] })}
+          >
+            {([4, 8, 16] as const).map((gb) => {
+              /* until the sandbox is checked, every choice is offered; after, only what the host can hold */
+              const fits = !python?.memoryChoices || python.memoryChoices.includes(gb);
+              return (
+                <option key={gb} value={gb} disabled={!fits}>
+                  {gb} GB{fits ? "" : ` — more than this machine's ${python?.hostMemoryGB ?? "?"} GB`}
+                </option>
+              );
+            })}
+          </select>
+        </label>
+        {python?.backend === "socket" && (
+          <p className="hint tiny">
+            In Docker the <code>python-runner</code> container&apos;s limit holds ({runMemory(python, settings.pythonMemoryGB)}): set{" "}
+            <code>Q38_PYTHON_MEMORY</code> (4G, 8G or 16G) in <code>.env</code> and run{" "}
+            <code>docker compose up -d python-runner</code>.
+          </p>
+        )}
+        <p className="hint tiny">
+          {python === null
+            ? "sandbox: not checked yet"
+            : python.available
+              ? `sandbox: ${python.backend === "socket" ? "Docker runner" : "bubblewrap"} · ${python.python || "Python"} · ${(python.packages ?? []).join(", ") || "no packages"}`
+              : `sandbox: ${python.reason || "not available"}`}{" "}
+          <button type="button" className="linkish" onClick={onPythonCheck}>
+            check again
+          </button>
+        </p>
         <div className="group-label">Library &amp; skills</div>
         <p className="hint">
           Optional servers for the library: embeddings let search match by meaning, OCR reads scanned

@@ -23,10 +23,16 @@ services:
     environment:
       # these win over .env: the paths are where the volumes below are mounted
       PORT: ${Q38_PORT:-4173}
+      # this machine only; with host networking that is the host. Q38_HOST=0.0.0.0
+      # opens it to the network (then set Q38_ALLOWED_HOSTS to the names you use)
+      HOST: ${Q38_HOST:-127.0.0.1}
+      Q38_ALLOWED_HOSTS: ${Q38_ALLOWED_HOSTS:-}
+      Q38_PYTHON_MAX_SECONDS: ${Q38_PYTHON_MAX_SECONDS:-600}
       WORKSPACE_DIR: /workspace
       Q38_SKILLS_DIR: /skills
       Q38_STATE_DIR: /data
       Q38_LIBRARY_DIR: /data/library
+      Q38_PYTHON_SOCKET: /run/q38/runner.sock
     volumes:
       # chats, settings, memory archive and the document library
       - q38-data:/data
@@ -37,20 +43,60 @@ services:
       - q38-skills:/skills
       # gh's login, read-only; or set GH_TOKEN in .env instead
       - ${HOME}/.config/gh:/home/node/.config/gh:ro
+      # the Python runner's socket (python_run); read-only is enough to connect
+      - q38-run:/run/q38:ro
+    depends_on:
+      - python-runner
+
+  # The sandbox for the model's python_run: no network at all, a read-only
+  # root, 4 GB of memory (Q38_PYTHON_MEMORY) and only ./workspace/model, mounted at /work. q38
+  # reaches it through a Unix socket on the q38-run volume. Create
+  # ./workspace/model before the first start, or Docker makes it owned by root.
+  # To go without it, delete this service and the q38-run lines above.
+  python-runner:
+    build: ./runner
+    image: q38-python-runner:latest
+    container_name: q38-python-runner
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    mem_limit: ${Q38_PYTHON_MEMORY:-4G}
+    memswap_limit: ${Q38_PYTHON_MEMORY:-4G}
+    pids_limit: 256
+    cpus: ${Q38_PYTHON_CPUS:-4}
+    cap_drop: [ALL]
+    # only to drop to RUN_UID for each run, and to kill a run's process group
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # the owner of ./workspace/model on the host: files the runs write are theirs
+      RUN_UID: ${Q38_UID:-1000}
+      RUN_GID: ${Q38_GID:-1000}
+      RUNNER_MEMORY: ${Q38_PYTHON_MEMORY:-4G}
+      RUNNER_MAX_SECONDS: ${Q38_PYTHON_MAX_SECONDS:-600}
+    volumes:
+      - ./workspace/model:/work
+      - q38-run:/run/q38
 
 volumes:
   q38-data:
   q38-skills:
+  q38-run:
 
 # ---------------------------------------------------------------- bridge variant
 # Replace `network_mode: host` with:
 #
 #    ports:
-#      - "4173:4173"
+#      - "127.0.0.1:4173:4173"
 #    extra_hosts:
 #      - "host.docker.internal:host-gateway"
 #
 # and set LLAMA_SERVER_URL=http://host.docker.internal:8080 in .env. Then in
 # Q38, Setup → llama-server URL (and the OCR, embeddings and SearXNG URLs) must
 # use host.docker.internal instead of 127.0.0.1: inside the container,
-# 127.0.0.1 is the container itself.
+# 127.0.0.1 is the container itself. Set Q38_HOST=0.0.0.0 too, since the
+# published port reaches the container from outside it.
