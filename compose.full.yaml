@@ -1,0 +1,215 @@
+# Complete Q38 stack for Docker Compose and Podman Compose:
+#   - q38           : workbench UI + /api server (http://localhost:4173)
+#   - python-runner : isolated Python sandbox over a Unix socket (no network)
+#   - searxng       : private web search (JSON enabled via ./searxng/settings.yml)
+#   - embed         : llama-server --embedding for library semantic search
+#   - llama (gpu)   : main chat model on NVIDIA CUDA (--profile gpu)
+#   - ocr   (gpu)   : vLLM vision OCR server on NVIDIA CUDA (--profile gpu)
+#
+# First-time prep:
+#   mkdir -p workspace/model models ~/.config/gh searxng
+#   # create ./searxng/settings.yml (see "Docker and Podman" in README.md)
+#   # place GGUF models in ./models/ (or set Q38_MODELS_DIR in .env)
+#
+# Start:
+#   # macOS (Podman Desktop / Docker Desktop) — run llama-server natively for Metal:
+#   podman compose -f compose.full.yaml up -d --build
+#
+#   # Linux with NVIDIA GPU — everything in containers:
+#   docker compose -f compose.full.yaml --profile gpu up -d --build
+#
+#   # Once, to populate the skills volume:
+#   podman compose -f compose.full.yaml run --rm q38 npm run skills:sync
+#
+# Note for Podman on Linux with NVIDIA GPUs:
+#   Podman uses CDI rather than Docker's `deploy.resources.reservations.devices`.
+#   On Linux Podman, replace the `deploy:` block on `llama` and `ocr` with:
+#     devices:
+#       - nvidia.com/gpu=all
+
+services:
+  q38:
+    build: .
+    image: q38:latest
+    container_name: q38
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:${Q38_PORT:-4173}:4173"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      - "host.containers.internal:host-gateway"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: 4173
+      # Bridge mode needs 0.0.0.0 inside the container so the published port reaches it.
+      # Host binding 127.0.0.1:4173 above + Q38_ALLOWED_HOSTS keep it local to this machine.
+      HOST: 0.0.0.0
+      Q38_ALLOWED_HOSTS: ${Q38_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      Q38_PYTHON_MAX_SECONDS: ${Q38_PYTHON_MAX_SECONDS:-600}
+      WORKSPACE_DIR: /workspace
+      Q38_SKILLS_DIR: /skills
+      Q38_STATE_DIR: /data
+      Q38_LIBRARY_DIR: /data/library
+      Q38_PYTHON_SOCKET: /run/q38/runner.sock
+      # Default to the companion containers in this compose file (overridable via .env or Setup)
+      Q38_SEARX_URL: ${Q38_SEARX_URL:-http://searxng:8080}
+      Q38_EMBED_URL: ${Q38_EMBED_URL:-http://embed:8081}
+    volumes:
+      - q38-data:/data
+      - ./workspace:/workspace
+      - q38-skills:/skills
+      - ${HOME}/.config/gh:/home/node/.config/gh:ro
+      - q38-run:/run/q38:ro
+    depends_on:
+      - python-runner
+
+  python-runner:
+    build: ./runner
+    image: q38-python-runner:latest
+    container_name: q38-python-runner
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    mem_limit: ${Q38_PYTHON_MEMORY:-4G}
+    memswap_limit: ${Q38_PYTHON_MEMORY:-4G}
+    pids_limit: 256
+    cpus: ${Q38_PYTHON_CPUS:-4}
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      RUN_UID: ${Q38_UID:-1000}
+      RUN_GID: ${Q38_GID:-1000}
+      RUNNER_MEMORY: ${Q38_PYTHON_MEMORY:-4G}
+      RUNNER_MAX_SECONDS: ${Q38_PYTHON_MAX_SECONDS:-600}
+    volumes:
+      - ./workspace/model:/work
+      - q38-run:/run/q38
+
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    container_name: q38-searxng
+    restart: unless-stopped
+    ports:
+      # Mapped to host 8888 so it does not collide with llama-server on 8080.
+      # Inside this compose network, q38 reaches it at http://searxng:8080.
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - ${Q38_SEARX_CONFIG:-./searxng/settings.yml}:/etc/searxng/settings.yml:ro
+
+  # Library embeddings (CPU works well for Qwen3-Embedding-0.6B; switch image to :server-cuda for GPU).
+  # Place the GGUF in ./models/ (or set Q38_MODELS_DIR / Q38_EMBED_MODEL in .env).
+  embed:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: q38-embed
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - ${Q38_MODELS_DIR:-./models}:/models:ro
+    command:
+      - -m
+      - /models/${Q38_EMBED_MODEL:-Qwen3-Embedding-0.6B-Q8_0.gguf}
+      - --embedding
+      - --pooling
+      - last
+      - -ub
+      - "2048"
+      - -b
+      - "2048"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8081"
+
+  # GPU-accelerated chat model (Linux + NVIDIA Container Toolkit; start with --profile gpu).
+  # On Apple Silicon, leave this profile off and run llama-server natively for Metal GPU.
+  llama:
+    profiles: [gpu]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: q38-llama
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ${Q38_MODELS_DIR:-./models}:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - -m
+      - /models/${Q38_LLAMA_MODEL:-Qwen3.8-27B-Jumbo-FIQ-747-900-T-Brill-50X-NEO-MTP-Q6_K.gguf}
+      - --alias
+      - q38-max
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - -c
+      - "65536"
+      - -ngl
+      - "99"
+      - -fa
+      - "on"
+      - --jinja
+      - --reasoning-format
+      - deepseek
+      - --temp
+      - "0.7"
+      - --top-k
+      - "64"
+      - --min-p
+      - "0.05"
+      - --top-p
+      - "0.95"
+      - --repeat-penalty
+      - "1.0"
+      - --spec-type
+      - draft-mtp
+      - --spec-draft-n-max
+      - "3"
+
+  # GPU-accelerated document OCR (Linux + NVIDIA Container Toolkit; start with --profile gpu).
+  ocr:
+    profiles: [gpu]
+    image: vllm/vllm-openai:latest
+    container_name: q38-ocr
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - --model
+      - ${Q38_OCR_MODEL_HF:-ATH-MaaS/OvisOCR2}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+
+volumes:
+  q38-data:
+  q38-skills:
+  q38-run:
+  hf-cache:

@@ -27,6 +27,25 @@ The UI is built around Turbo Brilliance — the reasoning constructs, matching i
 - Same-origin proxy so the browser never talks to `localhost` and CORS is not your problem
 - Offline demo stream if llama-server is down, so the workbench still exercises
 
+## Contents
+
+- [Turbo Brilliance V1 and V2.0](#turbo-brilliance-v1-and-v20)
+- [MTP + llama-server](#mtp--llama-server)
+- [Run the workbench](#run-the-workbench)
+- [Docker and Podman](#docker-and-podman) — full stack (`q38`, `python-runner`, `searxng`, `embed`, `ocr`, `llama-server`)
+- [Images](#images)
+- [Web search](#web-search)
+- [GitHub](#github)
+- [Skills](#skills)
+- [Python](#python)
+- [Listening](#listening)
+- [Library](#library) — PDFs, OCR and embeddings
+- [Tests](#tests)
+- [Context: budget, memory, continuation](#context-budget-memory-continuation)
+- [Slow turns: the job console](#slow-turns-the-job-console)
+- [Constructs (primer)](#constructs-primer)
+- [Keyboard](#keyboard)
+
 ## Turbo Brilliance V1 and V2.0
 
 The workbench reads the `reason_mods` list in the chat template that `/props` returns and offers only the constructs the loaded model has. The header and the **Server** tab show the detected version.
@@ -150,24 +169,7 @@ If you already built, from the repo root:
 npm start
 ```
 
-Then open the URL it prints — not the old `serve` port.
-
-### In a container
-
-`Dockerfile` and `compose.yaml` run the built workbench (`server/prod.mjs`) on port 4173.
-llama-server, OCR, embeddings and SearXNG are not in the image; the container reaches them over the network.
-
-```bash
-cp .env.example .env          # optional: headless defaults for the URLs and keys
-docker compose up -d --build
-docker compose run --rm q38 npm run skills:sync   # once, to fill the skills volume
-```
-
-- **Network.** On Linux the compose file uses host networking. The container shares the machine's network, so `http://127.0.0.1:8080` in Setup still reaches llama-server. On Docker Desktop, or to keep the container isolated, use the bridge variant at the bottom of `compose.yaml` and point every URL in Setup at `host.docker.internal` instead of `127.0.0.1`.
-- **Data.** Chats, settings, memory and the library go in the `q38-data` volume (`/data`). Skills go in `q38-skills` (`/skills`). `./workspace` is bind-mounted, so files from drops, `github/` saves and the model's `model/` writes show up on the host. The container runs as uid 1000, so the bind-mounted `./workspace` must be writable by uid 1000 on the host.
-- **Python.** The `python-runner` service is the sandbox for `python_run`: its own container with no network, a read-only root, 4 GB of memory (`Q38_PYTHON_MEMORY` in `.env`: 4G, 8G or 16G), 256 processes and only `./workspace/model` mounted. Q38 reaches it through a Unix socket on the `q38-run` volume. Create `./workspace/model` before the first start, or Docker creates it owned by root. Runs write files as `Q38_UID` (default 1000). The image is about 1.9 GB with PyTorch; build it with `--build-arg WITH_TORCH=0` to leave PyTorch out, or delete the service to go without Python.
-- **GitHub.** The image includes `gh` and mounts `~/.config/gh` read-only. You can set `GH_TOKEN` in `.env` instead. Build with `--build-arg WITH_GH=0` to leave `gh` out.
-- **Architecture.** The image builds natively on amd64 and arm64.
+Then open the URL it prints — not the old `serve` port. To run Q38 and its companion services in containers instead, see [Docker and Podman](#docker-and-podman).
 
 ### Where your chats and settings live
 
@@ -191,6 +193,115 @@ Files are created `0600` (settings hold API keys). An unreadable file is set asi
 `*.corrupt-<time>` rather than deleted. On macOS, fsync flushes to the drive but not
 through the drive's own cache (that needs `F_FULLFSYNC`, which Node does not expose);
 on Linux it reaches stable storage.
+
+## Docker and Podman
+
+Q38 ships `Dockerfile`, `runner/Dockerfile`, `compose.yaml` (workbench + Python runner), and `compose.full.yaml` (the complete stack including SearXNG, embeddings, OCR, and `llama-server`). You can run all services together in Docker or Podman, or keep GPU services like `llama-server` on the host.
+
+### Components at a glance
+
+| Component | Role | Image / Build | Port / Transport | Config (`.env` or Setup) | Notes |
+| --- | --- | --- | --- | --- | --- |
+| **q38** | Workbench UI + `/api` server | `./Dockerfile` (in `compose.yaml`) | `4173` | `Q38_PORT`, `Q38_HOST` | Multi-arch (`amd64`, `arm64`) |
+| **python-runner** | Sandboxed `python_run` | `./runner/Dockerfile` (in `compose.yaml`) | Unix socket (`q38-run`) | `Q38_PYTHON_SOCKET`, `Q38_PYTHON_MEMORY` | No network, read-only root; ~1.9 GB with CPU PyTorch |
+| **llama** | Main chat model | `ghcr.io/ggml-org/llama.cpp:server-cuda` (or `:server`) | `8080` | `LLAMA_SERVER_URL`, `LLAMA_API_KEY` | On Apple Silicon, run `llama-server` natively for Metal GPU |
+| **embed** | Library semantic search | `ghcr.io/ggml-org/llama.cpp:server` (or `:server-cuda`) | `8081` | `Q38_EMBED_URL`, `Q38_EMBED_API_KEY` | `Qwen3-Embedding-0.6B` (~1 GB); CPU is fast enough |
+| **ocr** | Scan & maths PDF OCR | `vllm/vllm-openai:latest` | `8000` | `Q38_OCR_URL`, `Q38_OCR_PROFILE`, `Q38_OCR_API_KEY` | Serves `ATH-MaaS/OvisOCR2` or `PaddlePaddle/PaddleOCR-VL` (NVIDIA GPU) |
+| **searxng** | Private web search | `docker.io/searxng/searxng:latest` | `8888` → `8080` | `Q38_SEARX_URL`, `Q38_SEARCH_PROVIDER` | Needs `formats: [html, json]` in `settings.yml`; mapped to `8888` to avoid `llama-server`'s `8080` |
+
+### Quick start (`compose.yaml`: Q38 + Python runner)
+
+Use `docker compose` or `podman compose` interchangeably:
+
+```bash
+mkdir -p workspace/model ~/.config/gh     # avoids root-owned dirs or missing mount on Podman
+cp .env.example .env                      # optional: headless defaults for URLs and keys
+docker compose up -d --build              # or: podman compose up -d --build
+docker compose run --rm q38 npm run skills:sync   # once, to fill the skills volume
+```
+
+Then open `http://localhost:4173`.
+
+- **Linux (default in `compose.yaml`):** `q38` uses `network_mode: host`, so `http://127.0.0.1:8080` (llama-server), `8081` (embeddings), `8000` (OCR), and `8888` (SearXNG) on the host work unchanged.
+- **macOS / Windows (Docker Desktop or Podman Desktop):** `network_mode: host` does not share the Mac/Windows network. Use the bridge setup below (or the bridge variant at the bottom of `compose.yaml`).
+
+### Complete stack (`compose.full.yaml`)
+
+`compose.full.yaml` uses bridge networking so all services can reach each other by service name on both Linux and macOS/Windows: `q38`, `python-runner`, `searxng`, and `embed` start by default, and `llama` + `ocr` sit behind `--profile gpu` for Linux hosts with NVIDIA GPUs.
+
+**1. Create SearXNG's `settings.yml`** (git-ignored under `./searxng/`; keep the repo out of macOS Desktop/Documents if using Podman Desktop):
+
+```bash
+mkdir -p workspace/model models ~/.config/gh searxng
+cat <<EOF > ./searxng/settings.yml
+use_default_settings: true
+
+server:
+  secret_key: "$(openssl rand -hex 32)"
+  limiter: false
+
+search:
+  formats:
+    - html
+    - json
+EOF
+chmod 644 ./searxng/settings.yml
+```
+
+`limiter: false` lets SearXNG run without a separate Redis/Valkey container; `chmod 644` lets the container's `searxng` user read it under rootless Podman.
+
+**2. Place your GGUF models** in `./models/` (also git-ignored and `.dockerignore`d), or set `Q38_MODELS_DIR`, `Q38_LLAMA_MODEL`, `Q38_EMBED_MODEL`, and `Q38_OCR_MODEL_HF` in `.env` (see `.env.example`).
+
+**3. Configure `.env`** (`compose.full.yaml` already defaults `Q38_SEARX_URL=http://searxng:8080` and `Q38_EMBED_URL=http://embed:8081`):
+
+```env
+# All services inside Compose (Linux with --profile gpu):
+LLAMA_SERVER_URL=http://llama:8080
+Q38_OCR_URL=http://ocr:8000
+Q38_OCR_PROFILE=auto
+
+# Hybrid macOS / Podman Desktop (llama-server running natively on macOS for Metal):
+# LLAMA_SERVER_URL=http://host.containers.internal:8080   # Docker Desktop: host.docker.internal
+# Q38_OCR_URL=http://host.containers.internal:8000        # if running an OCR endpoint on the host/LAN
+```
+
+**4. Start the stack:**
+
+```bash
+# Linux with NVIDIA GPU (everything in containers):
+docker compose -f compose.full.yaml --profile gpu up -d --build
+
+# macOS with Podman Desktop (q38 + python-runner + searxng + embed in Podman; llama-server native):
+podman compose -f compose.full.yaml up -d --build
+
+# Without the embeddings GGUF yet (just q38 + python-runner + searxng):
+podman compose -f compose.full.yaml up -d --build q38 python-runner searxng
+
+# Once, to populate the skills volume:
+podman compose -f compose.full.yaml run --rm q38 npm run skills:sync
+```
+
+> **Note:** Settings saved in the Q38 **Setup** modal override `.env` per request. If you previously saved `http://127.0.0.1:...` in Setup, update those URLs in Setup to the container service names (`http://searxng:8080`, `http://embed:8081`, etc.) or `host.containers.internal` / `host.docker.internal`.
+
+### Platform & Podman notes
+
+- **Apple Silicon (macOS + Podman Desktop / Docker Desktop):** Containers run inside a Linux VM without Apple Metal GPU passthrough. Run `llama-server` (and any Metal-accelerated vision/OCR server) natively on macOS, and run `q38`, `python-runner`, `searxng`, and CPU `embed` in Podman/Docker. From inside the `q38` container, reach services on the Mac host via `http://host.containers.internal:<port>` (Podman) or `http://host.docker.internal:<port>` (Docker).
+- **Python sandbox on macOS:** Native `npm start` cannot run `python_run` on macOS (it requires Linux `bwrap` + `systemd-run`), but running **`q38` and `python-runner` together in Podman or Docker** works on macOS because both containers share the `q38-run` Unix socket volume inside the Linux VM.
+- **Podman + NVIDIA GPU on Linux:** Podman uses CDI instead of Docker's `deploy.resources.reservations.devices`. Replace the `deploy:` block on `llama` and `ocr` with:
+  ```yaml
+  devices:
+    - nvidia.com/gpu=all
+  ```
+  (requires NVIDIA Container Toolkit CDI config generated via `nvidia-ctk cdi generate`).
+- **Host networking vs bridge:** In bridge mode, `HOST=0.0.0.0` is needed inside the `q38` container so the published port reaches it, while `127.0.0.1:4173:4173` keeps the host port local to your machine and `Q38_ALLOWED_HOSTS=localhost,127.0.0.1` keeps DNS-rebinding protection enabled.
+
+### Volumes, permissions, and build options
+
+- **Data:** Chats, settings, memory, and the document library live in the `q38-data` volume (`/data`). Skills live in `q38-skills` (`/skills`). `./workspace` is bind-mounted so drops, `github/` saves, and `model/` scripts appear on the host.
+- **Permissions:** `q38` runs as uid `1000` (`node`), so `./workspace` must be writable by uid `1000` on Linux. `python-runner` writes files under `./workspace/model` as `Q38_UID`:`Q38_GID` (default `1000:1000`); create `./workspace/model` before the first `up` so the runtime does not create it owned by root.
+- **Python runner limits:** Set `Q38_PYTHON_MEMORY` (`4G`, `8G`, or `16G`), `Q38_PYTHON_CPUS`, and `Q38_PYTHON_MAX_SECONDS` in `.env`, then re-apply with `docker compose up -d python-runner`. Build with `--build-arg WITH_TORCH=0` to skip PyTorch (~1 GB smaller).
+- **GitHub:** The `q38` image installs `gh` and mounts `~/.config/gh` read-only. You can set `GH_TOKEN` in `.env` instead, or build with `--build-arg WITH_GH=0` to omit `gh`.
+- **Architecture:** Both `q38` and `python-runner` build natively on `amd64` and `arm64`.
 
 ## Images
 
@@ -247,7 +358,7 @@ line on the console (`WEB: SEARCH "retry timeout helpers" · 2 HITS · SEARX`).
 | Provider | Key | Notes |
 | --- | --- | --- |
 | `duckduckgo` | none | the HTML endpoint; it is free because it is not an API, so it can rate-limit or change its markup |
-| `searx` | none | your own instance; it must allow JSON output (`format: [html, json]` in its `settings.yml`), or it answers 403 with that hint |
+| `searx` | none | your own instance; it must allow JSON output (`search.formats: [html, json]` in `settings.yml` — see [Docker and Podman](#docker-and-podman)), or it answers 403 |
 | `brave` | Brave Search API | `api.search.brave.com`, 2 000 free queries a month |
 | `tavily` | Tavily API | built for this; a few hundred free calls a month |
 
@@ -370,8 +481,8 @@ could carry instructions planted for it, so Q38 never runs it outside a sandbox:
   Q38's state folder with numpy, scipy, sympy, matplotlib, transformers and the CPU build of PyTorch
   (about 1.2 GB; `-- --no-torch` leaves PyTorch out). It needs `bwrap` and a systemd
   user session.
-- **Docker:** the `python-runner` container (above).
-- **Anywhere else** (macOS, Windows without Docker), the tool is not offered.
+- **Docker / Podman:** the `python-runner` container (see [Docker and Podman](#docker-and-podman)).
+- **Anywhere else** (macOS or Windows without Docker/Podman), the tool is not offered.
 
 Every run has at most 10 minutes (`Q38_PYTHON_MAX_SECONDS`; the model may ask for less);
 the Stop button kills it, child processes included. A run may write files of up to 512 MB

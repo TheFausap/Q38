@@ -12,4 +12,7 @@ tests/.tmp
 .env.*
 Dockerfile
 compose.yaml
+compose.full.yaml
 .dockerignore
+models
+searxng
