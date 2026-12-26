@@ -285,7 +285,16 @@ podman compose -f compose.full.yaml run --rm q38 npm run skills:sync
 
 ### Platform & Podman notes
 
-- **Apple Silicon (macOS + Podman Desktop / Docker Desktop):** Containers run inside a Linux VM without Apple Metal GPU passthrough. Run `llama-server` (and any Metal-accelerated vision/OCR server) natively on macOS, and run `q38`, `python-runner`, `searxng`, and CPU `embed` in Podman/Docker. From inside the `q38` container, reach services on the Mac host via `http://host.containers.internal:<port>` (Podman) or `http://host.docker.internal:<port>` (Docker).
+- **Apple Silicon (macOS + Podman Desktop / Docker Desktop):** Containers run inside a Linux VM without Apple Metal GPU passthrough. Run `llama-server` (and any Metal-accelerated vision/OCR server) natively on macOS, and run `q38`, `python-runner`, `searxng`, and CPU `embed` in Podman/Docker. From inside the `q38` container, reach services on the Mac host via `http://host.containers.internal:<port>` (Podman) or `http://host.docker.internal:<port>` (Docker). Open the UI at `http://127.0.0.1:4173` (or `http://localhost:4173`; `127.0.0.1` avoids IPv6 `::1` fallback delays).
+- **Podman VM memory & mounts on macOS:**
+  - Give the Podman VM at least **8 GB RAM** if running `q38`, `python-runner`, `searxng`, and `embed` together (a default 2–4 GB VM can freeze and reset connections to `:4173`):
+    ```bash
+    podman machine stop
+    podman machine set --memory 8192
+    podman machine start
+    ```
+  - Podman Machine only shares `$HOME`, `/private`, and `/var/folders` by default—not `/Volumes`. Keep `Q38_MODELS_DIR` under `$HOME` (e.g. `./models`; symlinks into `/Volumes` will not resolve inside the Linux VM), or initialize the machine with `-v "$HOME:$HOME" -v /private:/private -v /var/folders:/var/folders -v /Volumes:/Volumes`.
+  - If `podman compose` delegates to `docker-compose` and fails with `docker-credential-desktop: executable file not found`, remove the stale `"credsStore": "desktop"` entry from `~/.docker/config.json` (or install and use `podman-compose`).
 - **Python sandbox on macOS:** Native `npm start` cannot run `python_run` on macOS (it requires Linux `bwrap` + `systemd-run`), but running **`q38` and `python-runner` together in Podman or Docker** works on macOS because both containers share the `q38-run` Unix socket volume inside the Linux VM.
 - **Podman + NVIDIA GPU on Linux:** Podman uses CDI instead of Docker's `deploy.resources.reservations.devices`. Replace the `deploy:` block on `llama` and `ocr` with:
   ```yaml
@@ -298,7 +307,8 @@ podman compose -f compose.full.yaml run --rm q38 npm run skills:sync
 ### Volumes, permissions, and build options
 
 - **Data:** Chats, settings, memory, and the document library live in the `q38-data` volume (`/data`). Skills live in `q38-skills` (`/skills`). `./workspace` is bind-mounted so drops, `github/` saves, and `model/` scripts appear on the host.
-- **Permissions:** `q38` runs as uid `1000` (`node`), so `./workspace` must be writable by uid `1000` on Linux. `python-runner` writes files under `./workspace/model` as `Q38_UID`:`Q38_GID` (default `1000:1000`); create `./workspace/model` before the first `up` so the runtime does not create it owned by root.
+- **Permissions:** `q38` runs as uid `1000` (`node`), and `python-runner` starts as `root` inside the container (to own `/run/q38/runner.sock` and sweep processes after each run) and drops to `Q38_UID`:`Q38_GID` (default `1000:1000`) when executing scripts under `./workspace/model`. Create `./workspace/model` before the first `up` so the runtime does not create it owned by root.
+  - **macOS + rootless Podman:** Host files are mapped as `root:root` inside containers by default, so uid `1000` can read `./workspace` but cannot write to it. Run `chmod -R a+rwX ./workspace` on the host so both `q38` and `python-runner` can write there. Do **not** set `Q38_UID=0` (breaks `python-runner`'s per-run process cleanup) and do **not** add `userns_mode: "keep-id:..."` to `python-runner` (Podman switches its runtime user away from `root`, breaking `/run/q38/runner.sock` permissions and privilege separation).
 - **Python runner limits:** Set `Q38_PYTHON_MEMORY` (`4G`, `8G`, or `16G`), `Q38_PYTHON_CPUS`, and `Q38_PYTHON_MAX_SECONDS` in `.env`, then re-apply with `docker compose up -d python-runner`. Build with `--build-arg WITH_TORCH=0` to skip PyTorch (~1 GB smaller).
 - **GitHub:** The `q38` image installs `gh` and mounts `~/.config/gh` read-only. You can set `GH_TOKEN` in `.env` instead, or build with `--build-arg WITH_GH=0` to omit `gh`.
 - **Architecture:** Both `q38` and `python-runner` build natively on `amd64` and `arm64`.
