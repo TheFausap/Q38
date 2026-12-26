@@ -277,6 +277,8 @@ export type Settings = {
   pythonRun: boolean;
   /** memory one Python run may use, in GB (bubblewrap; in Docker the container's limit holds) */
   pythonMemoryGB: 4 | 8 | 16;
+  /** max python_run calls per reply; 0 = follow toolBudget (4 / 8 / 16) */
+  pythonMaxRuns: number;
   /** let the model look up skills (procedure manuals) from the skills folder */
   skills: boolean;
   /** characters of one skill file that may enter the prompt */
@@ -382,6 +384,7 @@ export const DEFAULT_SETTINGS: Settings = {
   workspaceWrite: true,
   pythonRun: false,
   pythonMemoryGB: 4,
+  pythonMaxRuns: 0,
   skills: true,
   skillChars: 24000,
   library: true,

@@ -4,7 +4,7 @@ import { GH_MAX_READS_PER_TURN, GH_MAX_SEARCHES_PER_TURN, GH_MAX_TREES_PER_TURN 
 import { SKILL_MAX_LOADS_PER_TURN, SKILL_MAX_SEARCHES_PER_TURN } from "./skills.ts";
 import type { ChatMessage, Timings } from "./types.ts";
 import { MAX_TOOL_HOPS, WEB_MAX_FETCHES_PER_TURN, WEB_MAX_SEARCHES_PER_TURN } from "./web.ts";
-import { PY_MAX_RUNS_PER_TURN } from "./python.ts";
+import { PY_MAX_RUNS_CAP, PY_MAX_RUNS_PER_TURN, clampPythonMaxRuns } from "./python.ts";
 import { WS_MAX_READS_PER_TURN, WS_MAX_WRITES_PER_TURN } from "./workspace.ts";
 
 /**
@@ -19,16 +19,19 @@ const MAX_RECALL_HOPS = 2;
 export const MIN_RESULT_ROOM = 300;
 
 export type ToolLimits = { rounds: number; caps: Record<string, number> };
+export type ToolLimitOverrides = { pythonMaxRuns?: unknown };
 
 /** Settings come off disk, so anything but 2 or 4 is the normal budget. */
 export function budgetScale(value: unknown): 1 | 2 | 4 {
   return value === 2 || value === 4 ? value : 1;
 }
 
-export function toolLimits(setting: unknown): ToolLimits {
+export function toolLimits(setting: unknown, overrides?: ToolLimitOverrides): ToolLimits {
   const k = budgetScale(setting);
+  const customPy = clampPythonMaxRuns(overrides?.pythonMaxRuns);
+  const pythonRun = customPy > 0 ? customPy : PY_MAX_RUNS_PER_TURN * k;
   return {
-    rounds: MAX_TOOL_HOPS * k,
+    rounds: Math.max(MAX_TOOL_HOPS * k, pythonRun),
     caps: {
       recall: MAX_RECALL_HOPS * k,
       web_search: WEB_MAX_SEARCHES_PER_TURN * k,
@@ -41,7 +44,7 @@ export function toolLimits(setting: unknown): ToolLimits {
       github_tree: GH_MAX_TREES_PER_TURN * k,
       github_read: GH_MAX_READS_PER_TURN * k,
       workspace_read: WS_MAX_READS_PER_TURN * k,
-      python_run: PY_MAX_RUNS_PER_TURN * k,
+      python_run: pythonRun,
       /* these change the disk, so they do not scale */
       doc_add: DOC_MAX_ADDS_PER_TURN,
       workspace_write: WS_MAX_WRITES_PER_TURN,
@@ -64,7 +67,12 @@ export function toolWindow(budget: ContextBudget): number {
 export type ToolStop = { by: "window" } | { by: "rounds" } | { by: "caps"; names: string[] };
 
 /** The stop in words: for the model, for the banner, and for the turn trace. */
-export function stopText(stop: ToolStop, rounds: number, setting: unknown): { why: string; notice: string; note: string } {
+export function stopText(
+  stop: ToolStop,
+  rounds: number,
+  setting: unknown,
+  overrides?: ToolLimitOverrides,
+): { why: string; notice: string; note: string } {
   if (stop.by === "window") {
     return {
       why: "The context window is nearly full.",
@@ -73,11 +81,18 @@ export function stopText(stop: ToolStop, rounds: number, setting: unknown): { wh
     };
   }
   const names = stop.by === "caps" ? [...new Set(stop.names)] : [];
-  const canRaise = budgetScale(setting) < 4 && (!names.length || names.some((n) => !UNSCALED.has(n)));
+  const canRaiseBudget = budgetScale(setting) < 4 && (!names.length || names.some((n) => !UNSCALED.has(n)));
+  const currentPy = toolLimits(setting, overrides).caps.python_run;
+  const canRaisePython = names.includes("python_run") && currentPy < PY_MAX_RUNS_CAP;
   const what = names.length ? `${names.join(", ")} reached the limit for one reply` : `this reply used all ${rounds} rounds of tool calls`;
+  const raiseHint = canRaiseBudget
+    ? ", or raise the tool budget in Setup"
+    : canRaisePython
+      ? ", or raise the Python run limit in Setup"
+      : "";
   return {
     why: "The tool budget for this turn is used up.",
-    notice: `Tools stopped: ${what}. Send another message to go on${canRaise ? ", or raise the tool budget in Setup" : ""}.`,
+    notice: `Tools stopped: ${what}. Send another message to go on${raiseHint}.`,
     note: `tools stopped: the tool budget was used up${names.length ? ` (${names.join(", ")})` : ""}`,
   };
 }

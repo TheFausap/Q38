@@ -33,7 +33,7 @@ import {
   webSearch,
 } from "./lib/api";
 import { githubCall, githubStatusCheck, pythonRunCall, pythonStatusCheck, workspaceReadCall, workspaceWriteCall } from "./lib/api";
-import { PY_MAX_RUNS_PER_TURN, pythonTools, runMemory, runText as pythonRunText, type PythonStatus, type RunRecord } from "./lib/python";
+import { PY_MAX_RUNS_CAP, clampPythonMaxRuns, pythonTools, runMemory, runText as pythonRunText, type PythonStatus, type RunRecord } from "./lib/python";
 import type { OcrInfo, WireMessage } from "./lib/api";
 import {
   GH_MAX_CHARS,
@@ -1998,7 +1998,7 @@ export function App() {
        appended to, never thrown away. */
     let hops = 0;
     /* per-turn caps, per tool: a confused model cannot loop the machine */
-    const { rounds: maxHops, caps } = toolLimits(settings.toolBudget);
+    const { rounds: maxHops, caps } = toolLimits(settings.toolBudget, { pythonMaxRuns: settings.pythonMaxRuns });
     /* and the window itself: past this, results would eat into the reply */
     const windowLimit = toolWindow(resolveBudget(settings, sampling, status?.props ?? null));
     let stopped = { by: "rounds" } as ToolStop;
@@ -2296,7 +2296,7 @@ export function App() {
        answer built from everything it read. */
     if (!args.ctrl.signal.aborted && (outOfRoom || round.finish.calls?.length)) {
       const pending = outOfRoom ? [] : asWireCalls(round.finish.calls ?? []);
-      const { why, notice, note } = stopText(stopped, maxHops, settings.toolBudget);
+      const { why, notice, note } = stopText(stopped, maxHops, settings.toolBudget, { pythonMaxRuns: settings.pythonMaxRuns });
       setWebNotice(notice);
       if (pending.length) {
         trail.push(
@@ -2600,7 +2600,7 @@ export function App() {
     /* and say so in words, first thing after the system prompt */
     const briefing = toolBriefing(
       tools,
-      toolLimits(settings.toolBudget),
+      toolLimits(settings.toolBudget, { pythonMaxRuns: settings.pythonMaxRuns }),
       (skills?.skills ?? []).map((s) => s.name),
     );
     if (briefing) systemExtra = [briefing, ...systemExtra];
@@ -3149,6 +3149,7 @@ function SettingsModal({
   python: PythonStatus | null;
   onPythonCheck: () => void;
 }) {
+  const pyMaxRuns = toolLimits(settings.toolBudget, { pythonMaxRuns: settings.pythonMaxRuns }).caps.python_run;
   return (
     <div className="modal-back" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -3365,7 +3366,7 @@ function SettingsModal({
           The model can run Python with <code>python_run</code>: a script it wrote, or a short snippet. It runs in a
           sandbox with no network, where only <code>./workspace/model/</code> can be written, for at most{" "}
           {Math.round((python?.seconds ?? 600) / 60)} minutes and {runMemory(python, settings.pythonMemoryGB)} a run (<code>Q38_PYTHON_MAX_SECONDS</code> changes
-          the time), and may add at most 2 GB to that folder. Up to {PY_MAX_RUNS_PER_TURN} runs a turn. Under <code>npm start</code> the sandbox is
+          the time), and may add at most 2 GB to that folder. Up to {pyMaxRuns} {pyMaxRuns === 1 ? "run" : "runs"} a turn. Under <code>npm start</code> the sandbox is
           bubblewrap (Linux; set it up with <code>npm run python:setup</code>); in Docker it is the{" "}
           <code>python-runner</code> container. The code is the model&apos;s: it may have been steered by a page or a
           paper it read, which is why it never runs outside the sandbox.
@@ -3378,24 +3379,42 @@ function SettingsModal({
           />
           let the model run Python in the sandbox
         </label>
-        <label className="field">
-          <span>memory per run</span>
-          <select
-            value={settings.pythonMemoryGB}
-            disabled={python?.backend === "socket"}
-            onChange={(e) => onChange({ ...settings, pythonMemoryGB: Number(e.target.value) as Settings["pythonMemoryGB"] })}
-          >
-            {([4, 8, 16] as const).map((gb) => {
-              /* until the sandbox is checked, every choice is offered; after, only what the host can hold */
-              const fits = !python?.memoryChoices || python.memoryChoices.includes(gb);
-              return (
-                <option key={gb} value={gb} disabled={!fits}>
-                  {gb} GB{fits ? "" : ` — more than this machine's ${python?.hostMemoryGB ?? "?"} GB`}
-                </option>
-              );
-            })}
-          </select>
-        </label>
+        <div className="modal-row">
+          <label className="field">
+            <span>memory per run</span>
+            <select
+              value={settings.pythonMemoryGB}
+              disabled={python?.backend === "socket"}
+              onChange={(e) => onChange({ ...settings, pythonMemoryGB: Number(e.target.value) as Settings["pythonMemoryGB"] })}
+            >
+              {([4, 8, 16] as const).map((gb) => {
+                /* until the sandbox is checked, every choice is offered; after, only what the host can hold */
+                const fits = !python?.memoryChoices || python.memoryChoices.includes(gb);
+                return (
+                  <option key={gb} value={gb} disabled={!fits}>
+                    {gb} GB{fits ? "" : ` — more than this machine's ${python?.hostMemoryGB ?? "?"} GB`}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <label className="field">
+            <span>max runs per reply (0 = tool budget)</span>
+            <input
+              type="number"
+              min={0}
+              max={PY_MAX_RUNS_CAP}
+              step={1}
+              value={settings.pythonMaxRuns}
+              onChange={(e) =>
+                onChange({
+                  ...settings,
+                  pythonMaxRuns: clampPythonMaxRuns(Number(e.target.value)),
+                })
+              }
+            />
+          </label>
+        </div>
         {python?.backend === "socket" && (
           <p className="hint tiny">
             In Docker the <code>python-runner</code> container&apos;s limit holds ({runMemory(python, settings.pythonMemoryGB)}): set{" "}

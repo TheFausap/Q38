@@ -58,8 +58,17 @@ export type RunRecord = {
 
 /** Runs one turn may make on the normal tool budget. */
 export const PY_MAX_RUNS_PER_TURN = 4;
+/** Hard upper bound for the per-reply Python run limit in Setup. */
+export const PY_MAX_RUNS_CAP = 100;
 /** Characters of output the model gets back from one run. */
 export const PY_OUTPUT_CHARS = 20_000;
+
+/** 0 = follow the tool budget (4 / 8 / 16); otherwise a clamped positive integer. */
+export function clampPythonMaxRuns(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(1, Math.min(PY_MAX_RUNS_CAP, Math.floor(n)));
+}
 
 /** The tool, with the time and memory limits the sandbox reported. */
 export function pythonTools(seconds = 600, memory = "4 GB") {

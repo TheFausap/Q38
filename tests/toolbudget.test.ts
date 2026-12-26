@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { estimateTokens } from "../src/lib/context.ts";
 import { toolBriefing } from "../src/lib/toolbrief.ts";
 import { readText } from "../src/lib/workspace.ts";
-import { memoryLabel, pythonTools, runMemory, runText, trimOutput } from "../src/lib/python.ts";
+import { PY_MAX_RUNS_CAP, clampPythonMaxRuns, memoryLabel, pythonTools, runMemory, runText, trimOutput } from "../src/lib/python.ts";
 import { budgetScale, constructTokens, dropNoCallMarker, fitResult, missedCall, missedCallNudge, NO_CALL_MARKER, plansCall, stopText, toolLimits, toolWindow, thinkingWasCut, windowUsed } from "../src/lib/toolbudget.ts";
 
 const user = (content: string) => ({ id: "u", role: "user" as const, content });
@@ -91,6 +91,25 @@ const slice = readText({}, { ok: true, path: "model/a.md", content: "```js\n1\n`
 assert.match(slice, /lines 1–3 of 9[\s\S]*start 4[\s\S]*\n````\n```js/, "its own fences stay inside");
 
 assert.equal(four.caps.python_run, 4 * one.caps.python_run);
+assert.equal(clampPythonMaxRuns(0), 0);
+assert.equal(clampPythonMaxRuns(-5), 0);
+assert.equal(clampPythonMaxRuns(NaN), 0);
+assert.equal(clampPythonMaxRuns(12.8), 12);
+assert.equal(clampPythonMaxRuns(999), PY_MAX_RUNS_CAP);
+assert.equal(toolLimits(1, { pythonMaxRuns: 0 }).caps.python_run, 4);
+const pyHigh = toolLimits(1, { pythonMaxRuns: 20 });
+assert.equal(pyHigh.caps.python_run, 20, "custom pythonMaxRuns overrides the budget");
+assert.equal(pyHigh.rounds, 20, "rounds expand to at least pythonMaxRuns");
+assert.equal(pyHigh.caps.doc_search, 4, "other tools stay on the budget");
+const pyLow = toolLimits(4, { pythonMaxRuns: 2 });
+assert.equal(pyLow.caps.python_run, 2, "custom pythonMaxRuns can also lower the cap");
+assert.equal(pyLow.rounds, 24, "rounds never shrink below the budget");
+assert.match(stopText({ by: "caps", names: ["python_run"] }, 24, 4).notice, /raise the Python run limit in Setup/);
+assert.doesNotMatch(
+  stopText({ by: "caps", names: ["python_run"] }, PY_MAX_RUNS_CAP, 4, { pythonMaxRuns: PY_MAX_RUNS_CAP }).notice,
+  /raise/,
+  "no raise hint once at the hard cap",
+);
 const ran = runText("phase0/c.py", { ok: true, exit: 0, ms: 2345, stdout: "C1: PASS\n", stderr: "", files: [{ path: "phase0/p.png", bytes: 9, created: true }] });
 assert.match(ran, /^### Ran phase0\/c\.py · exit 0 · 2\.3 s\nstdout:\n```text\nC1: PASS\n```[\s\S]*phase0\/p\.png \(9 bytes, new\)/);
 assert.match(runText("x", { ok: true, exit: 137, ms: 1, stdout: "", stderr: "" }), /memory cap[\s\S]*printed nothing/);
